@@ -23,7 +23,7 @@ import { JwtAuthGuard } from '@/common/guards/jwt-auth.guard';
 @ApiTags('Authentication')
 @Controller('api/v1/auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(private readonly authService: AuthService) { }
 
   private isSecureCookieRequest(req?: Request): boolean {
     if (process.env.COOKIE_SECURE === 'true') return true;

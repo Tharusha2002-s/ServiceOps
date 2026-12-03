@@ -1,163 +1,124 @@
-# ServiceOps — Enterprise AWS DevOps Deployment & Infrastructure Guide
+# ServiceOps — Cloud Deployment & Operations Guide (Vercel + Render)
 
-This guide provides end-to-end instructions for deploying, managing, and scaling the **ServiceOps Enterprise IT Service Management Platform** exclusively on **Amazon Web Services (AWS)** using production-grade container orchestration (AWS ECS Fargate, Amazon ECR, Amazon RDS PostgreSQL, Application Load Balancers, and AWS Route 53).
+This guide covers deploying and operating the **ServiceOps Enterprise IT Service Management Platform** using **Vercel** (Next.js frontend) and **Render** (NestJS backend API + Managed PostgreSQL).
 
 ---
 
-## 1. Cloud Architecture & AWS Topology
+## 1. Architecture Overview
 
-ServiceOps on AWS utilizes managed multi-AZ services for high availability, zero server maintenance, and automated scaling:
-
-```
-                                 [ End Users / Clients ]
-                                            │
-                                            ▼
-                           +---------------------------------+
-                           │       Amazon Route 53 (DNS)     │
-                           +---------------------------------+
-                                            │
-                                            ▼
-                           +---------------------------------+
-                           │ AWS Certificate Manager (HTTPS) │
-                           +---------------------------------+
-                                            │
-                                            ▼
-                  +-----------------------------------------------------+
-                  │      AWS Application Load Balancer (ALB)            │
-                  │             (Public Multi-AZ Subnets)               │
-                  +-----------------------------------------------------+
-                            │                               │
-            Path: /api/*, /socket.io/*                      │ Path: /* (UI)
-                            ▼                               ▼
-       +------------------------------------+  +------------------------------------+
-       │     ServiceOps Backend Service     │  │    ServiceOps Frontend Service     │
-       │       (AWS ECS Fargate Tasks)      │  │      (AWS ECS Fargate Tasks)       │
-       │       Private App Subnets (AZ A/B) │  │      Private App Subnets (AZ A/B)  │
-       +------------------------------------+  +------------------------------------+
-                         │                                       │
-                         +-------------------+-------------------+
-                                             │
-                                             ▼
-                 +-----------------------------------------------------+
-                 │           Amazon RDS PostgreSQL 16 DB               │
-                 │             (Private DB Subnets Multi-AZ)           │
-                 +-----------------------------------------------------+
+```text
+                           [ End Users / Browsers ]
+                                      │
+          ┌───────────────────────────┴───────────────────────────┐
+          │ HTTPS (UI + Same-Origin /api/v1/*)                    │ WSS (Socket.IO Real-Time)
+          ▼                                                       ▼
++------------------------------------+             +------------------------------------+
+|       Vercel Edge / Next.js        | /api/v1/*   |         Render Web Service         |
+|          (`frontend/`)             |────────────▶|        (`serviceops-backend`)      |
+|  - App Router UI                   |  Rewrite    |  - NestJS 10 REST API              |
+|  - Same-origin auth cookies        |             |  - Socket.IO Gateway               |
++------------------------------------+             |  - SLA Interval Scheduler          |
+                                                   +------------------------------------+
+                                                              │               │
+                                    PostgreSQL 16 (SSL)       │               │ HTTPS REST
+                                                              ▼               ▼
+                                                   +------------------+  +------------------+
+                                                   | Render Postgres  |  |  Brevo Email API |
+                                                   | (`serviceops-db`)|  | (Notifications)  |
+                                                   +------------------+  +------------------+
 ```
 
-### AWS Port & Security Group Rules
+### Why Vercel + Render?
+- **Same-origin API cookies:** [`frontend/next.config.js`](frontend/next.config.js) rewrites `/api/v1/:path*` to `BACKEND_INTERNAL_URL`, so login, logout, and refresh requests stay same-origin on your Vercel domain and preserve `HttpOnly; SameSite=Lax; Secure` refresh cookies across browsers.
+- **Persistent backend features:** Render runs the NestJS API as a persistent Node service (`runtime: node` via [`render.yaml`](render.yaml)), keeping Socket.IO connections, SLA background timers (`@nestjs/schedule`), and database pooling working without serverless timeout limits.
 
-| Port | Service | Source | Destination |
+---
+
+## 2. Step-by-Step Deployment
+
+### Step 1: Push Your Latest Code to GitHub
+Make sure your local branch changes (including `render.yaml` and `frontend/vercel.json`) are committed and pushed to `origin main`.
+
+### Step 2: Deploy Backend + PostgreSQL on Render
+1. Open the [Render Dashboard](https://dashboard.render.com/) and click **New +** &rarr; **Blueprint**.
+2. Connect your GitHub repository (`ServiceOps`) — Render reads [`render.yaml`](render.yaml) automatically.
+3. Review the resources created by the Blueprint:
+   - **`serviceops-db`**: Managed PostgreSQL 16 database (`serviceops_db`).
+   - **`serviceops-backend`**: Node 20 Web Service with root directory `backend`, build command `npm install --include=dev && npx prisma generate && npm run build`, health check `/api/v1/health/liveness`, and start command `node node_modules/prisma/build/index.js db push --skip-generate && node dist/prisma/seed.js && node dist/src/main.js`.
+4. During the initial Blueprint setup prompt, leave `FRONTEND_URL` and optional Brevo variables (`BREVO_API_KEY`, `BREVO_SENDER_EMAIL`, `ADMIN_NOTIFICATION_EMAIL`) blank for now (or fill Brevo values if you already have them) and click **Apply**.
+5. Once `serviceops-backend` finishes building and turns **Live**, copy its public HTTPS URL (for example, `https://serviceops-backend.onrender.com`).
+
+> [!NOTE]
+> Verify your backend health probe right away by opening `https://<your-render-service>.onrender.com/api/v1/health/liveness` — it should return `{ "status": "ok" }`.
+
+### Step 3: Deploy Frontend on Vercel
+1. Open the [Vercel Dashboard](https://vercel.com/new) and import your `ServiceOps` GitHub repository.
+2. Under **Configure Project**:
+   - **Framework Preset:** `Next.js`
+   - **Root Directory:** `frontend` (click **Edit** and select `frontend`)
+3. Add these **Environment Variables** before clicking **Deploy**:
+
+| Name | Value | Notes |
+| :--- | :--- | :--- |
+| `NEXT_PUBLIC_API_URL` | `/api/v1` | Keeps auth cookies same-origin through Vercel rewrites |
+| `BACKEND_INTERNAL_URL` | `https://<your-render-service>.onrender.com` | Destination for Next.js `/api/v1/:path*` rewrites (no trailing slash) |
+| `NEXT_PUBLIC_WS_URL` | `https://<your-render-service>.onrender.com` | Direct browser WebSocket URL for live dashboard & ticket updates |
+
+4. Click **Deploy** and copy your live Vercel URL (for example, `https://serviceops.vercel.app`).
+
+> [!IMPORTANT]
+> Next.js reads `BACKEND_INTERNAL_URL` during `next build` to generate rewrite routes. Whenever you change `BACKEND_INTERNAL_URL` or `NEXT_PUBLIC_*` in Vercel, trigger a **Redeploy** so the updated environment values are compiled into the deployment.
+
+### Step 4: Finalize Render Environment Settings
+1. Open **Render Dashboard** &rarr; **`serviceops-backend`** &rarr; **Environment**.
+2. Set `FRONTEND_URL` to your Vercel URL (e.g., `https://serviceops.vercel.app`) so password-reset links, approval links, and email logos resolve correctly.
+3. Optionally restrict `CORS_ORIGIN` from `*` to your exact Vercel domain (e.g., `https://serviceops.vercel.app`, or comma-separated origins if you attach a custom domain).
+4. If using transactional emails, set `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`, and `ADMIN_NOTIFICATION_EMAIL`.
+5. Save changes (Render restarts the backend automatically).
+
+---
+
+## 3. Environment Reference
+
+### Backend (`serviceops-backend` on Render)
+- `DATABASE_URL` — Injected automatically from `serviceops-db` via `render.yaml`.
+- `NODE_ENV` — `production`
+- `COOKIE_SECURE` — `true` (issues `Secure` refresh cookies behind Render's TLS proxy)
+- `REDIS_ENABLED` — `false` (uses built-in in-process async email queue fallback cleanly when no Redis instance is attached)
+- `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `COOKIE_SECRET` — Auto-generated 256-bit secrets in `render.yaml`
+- `CORS_ORIGIN` — `*` initially, or comma-separated allowed frontend origins
+- `FRONTEND_URL` — Public Vercel frontend URL (for email links)
+
+### Frontend (`frontend` on Vercel)
+- `NEXT_PUBLIC_API_URL=/api/v1`
+- `BACKEND_INTERNAL_URL=https://<your-render-service>.onrender.com`
+- `NEXT_PUBLIC_WS_URL=https://<your-render-service>.onrender.com`
+
+---
+
+## 4. Monitoring, Health Probes & Verification
+
+- **Liveness Probe:** `GET https://<your-render-service>.onrender.com/api/v1/health/liveness`
+- **Database Readiness:** `GET https://<your-render-service>.onrender.com/api/v1/health` (or `https://<your-vercel-domain>/api/v1/health`)
+- **Cryptographic Audit Verification:** `GET https://<your-vercel-domain>/api/v1/audit/verify` (authenticated admin request)
+- **API Docs (Swagger):** `https://<your-render-service>.onrender.com/docs`
+
+---
+
+## 5. Free-Tier Operational Notes & Backups
+
+- **Cold Starts:** Render's `free` web service plan spins down after 15 minutes of inactivity; the first request after idle takes ~30–50 seconds to wake up.
+- **Free Database Retention:** Render's `free` PostgreSQL plan expires 30 days after creation. Upgrade `serviceops-db` to a paid Starter/Basic plan before production retention limits apply.
+- **File Uploads:** Render free-tier containers use an ephemeral filesystem (`backend/uploads` clears across restarts/redeploys). Attach a persistent Render Disk (requires a paid web plan) if ticket attachments must survive container rebuilds.
+- **Database Backup / Restore Scripts:** Local/manual PostgreSQL dumps can also be managed with [`scripts/backup-db.sh`](scripts/backup-db.sh) and [`scripts/restore-db.sh`](scripts/restore-db.sh).
+
+---
+
+## 6. Bootstrap Administrator Accounts
+
+When `dist/prisma/seed.js` starts against a database with zero System Administrator accounts, it creates two initial bootstrap accounts:
+
+| Role | Email | Password | Action Required |
 | :--- | :--- | :--- | :--- |
-| **80** | ALB HTTP | `0.0.0.0/0` | Redirects to HTTPS 443 |
-| **443** | ALB HTTPS | `0.0.0.0/0` | SSL Termination via ACM |
-| **3000** | ECS Frontend | ALB Security Group | Next.js Container |
-| **4000** | ECS Backend API | ALB Security Group | NestJS Core Container |
-| **5432** | RDS PostgreSQL | ECS Security Group | Amazon RDS PostgreSQL |
-| **6379** | ElastiCache Redis | ECS Security Group | Amazon ElastiCache |
-
----
-
-## 2. Option A: Enterprise Serverless Deployment (AWS ECS Fargate + RDS)
-
-### Step 1: Provision CloudFormation Stack
-Use the comprehensive CloudFormation template located at [`infra/aws/cloudformation.yml`](file:///d:/Project/ServiceOps/infra/aws/cloudformation.yml):
-
-```bash
-aws cloudformation deploy \
-  --template-file infra/aws/cloudformation.yml \
-  --stack-name serviceops-prod \
-  --parameter-overrides \
-      EnvironmentName=serviceops-prod \
-      DBUsername=serviceopsadmin \
-      DBPassword=YourStrongMasterPassword123! \
-  --capabilities CAPABILITY_NAMED_IAM \
-  --region us-east-1
-```
-
-### Step 2: Store Production Secrets in AWS Secrets Manager
-```bash
-# Database connection string
-aws secretsmanager create-secret \
-  --name serviceops/prod/DATABASE_URL \
-  --secret-string "postgresql://serviceopsadmin:YourStrongMasterPassword123!@<RDS-Endpoint>:5432/serviceops_db?schema=public"
-
-# Cryptographic token secrets
-aws secretsmanager create-secret \
-  --name serviceops/prod/JWT_ACCESS_SECRET \
-  --secret-string "$(openssl rand -hex 32)"
-
-aws secretsmanager create-secret \
-  --name serviceops/prod/JWT_REFRESH_SECRET \
-  --secret-string "$(openssl rand -hex 32)"
-
-aws secretsmanager create-secret \
-  --name serviceops/prod/COOKIE_SECRET \
-  --secret-string "$(openssl rand -hex 32)"
-
-# Brevo transactional email
-aws secretsmanager create-secret \
-  --name serviceops/prod/BREVO_API_KEY \
-  --secret-string "xkeysib-your-production-brevo-api-key"
-```
-
-### Step 3: Automated Build & ECR Push
-Run the AWS deployment pipeline script [`deploy-aws.sh`](file:///d:/Project/ServiceOps/deploy-aws.sh):
-```bash
-chmod +x deploy-aws.sh
-./deploy-aws.sh
-```
-
-This builds `linux/amd64` images, pushes them to Amazon ECR, and automatically triggers an ECS rolling service update.
-
----
-
-## 3. Option B: Cost-Optimized Single EC2 Instance Deployment
-
-For startup or development environments seeking low AWS expenditure (~$25–$45/month):
-
-1. **Launch EC2 Instance:**
-   - **AMI:** Ubuntu Server 22.04 LTS (HVM)
-   - **Instance Type:** `t3.medium` (2 vCPU, 4 GiB RAM)
-   - **Storage:** 30 GiB gp3
-   - **Security Group:** Inbound ports `80` (HTTP), `443` (HTTPS), `22` (SSH from your IP).
-2. **User Data (Automated Launch):**
-   - Under **Advanced Details** &rarr; **User Data**, paste the contents of [`infra/aws/ec2-user-data.sh`](file:///d:/Project/ServiceOps/infra/aws/ec2-user-data.sh).
-3. The instance will automatically boot, install Docker, clone your repository, generate cryptographic secrets, run schema migrations, and launch ServiceOps behind Nginx with automated 02:00 AM database backups.
-
----
-
-## 4. Monitoring, Health Probes & Observability
-
-- **Liveness Probe:** `GET http://<ALB-DNS>/api/v1/health/liveness` &rarr; returns `{ status: "ok" }`.
-- **Database Readiness:** `GET http://<ALB-DNS>/api/v1/health` &rarr; validates PostgreSQL query and connection latency.
-- **Cryptographic Audit Verification:** `GET http://<ALB-DNS>/api/v1/audit/verify` &rarr; validates the entire SHA-256 block chain from `GENESIS`.
-- **CloudWatch Log Group:** `/ecs/serviceops-prod` for centralized log streaming and alarms.
-
----
-
-## 5. Automated Backups & Disaster Recovery
-
-### Amazon RDS Backups
-- Amazon RDS automatically creates daily system snapshots retained for 7 days, with Point-In-Time Restore (PITR) up to the last 5 minutes.
-
-### Manual / EC2 Backups
-```bash
-./scripts/backup-db.sh
-```
-This dumps the PostgreSQL database into `./backups/postgres/serviceops_db_<TIMESTAMP>.sql.gz` and automatically purges backups older than 14 days.
-
-### Database Restoration
-```bash
-./scripts/restore-db.sh ./backups/postgres/serviceops_db_20261123T000000Z.sql.gz
-```
-
----
-
-## 6. Pre-Seeded Default Accounts
-
-| Persona / Role | Email Address | Password | Permissions |
-| :--- | :--- | :--- | :--- |
-| **System Administrator** | `admin@serviceops.com` | `Admin@123` | Full governance, user approvals, audit verification |
-| **IT Manager** | `manager@serviceops.com` | `Manager@123` | Triage, SLA policy review, Major Incident declaration |
-| **IT Support Agent** | `agent@serviceops.com` | `Agent@123` | Ticket assignment, private notes, CMDB asset linking |
-| **Employee Requester** | `employee@serviceops.com` | `Employee@123` | Self-service catalog, public replies, closure acceptance |
+| **System Administrator** | `admin@serviceops.com` | `Admin@123` | Log in and change password in production |
+| **System Administrator** | `admin@serviceops.local` | `Password@123` | Change password or deactivate if unused |

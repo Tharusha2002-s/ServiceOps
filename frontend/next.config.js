@@ -1,5 +1,9 @@
 /** @type {import('next').NextConfig} */
-const backendUrl = process.env.BACKEND_INTERNAL_URL || process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:4000';
+const rawBackendUrl =
+  process.env.BACKEND_INTERNAL_URL ||
+  process.env.NEXT_PUBLIC_BACKEND_URL ||
+  'http://localhost:4000';
+const backendUrl = rawBackendUrl.replace(/\/+$/, '');
 
 const nextConfig = {
   reactStrictMode: true,

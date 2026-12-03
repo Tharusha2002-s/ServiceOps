@@ -10,7 +10,7 @@
 [![QA Test Coverage](https://img.shields.io/badge/QA%20Tests-124%2F124%20Passed-10b981.svg)](docs/ServiceOps_Software_Requirements_Specification_SRS.md)
 [![Architecture](https://img.shields.io/badge/Architecture-Modular%20Monolith-blue.svg)](docs/ServiceOps_Project_Proposal.md)
 [![Compliance](https://img.shields.io/badge/Compliance-IEEE%20830%20%2F%20ITIL%20v4-6366f1.svg)](docs/ServiceOps_Software_Requirements_Specification_SRS.md)
-[![Cloud](https://img.shields.io/badge/Deployment-Amazon%20Web%20Services%20(AWS)-orange.svg)](docs/ServiceOps_AWS_Production_Deployment_Guide.md)
+[![Cloud](https://img.shields.io/badge/Deployment-Vercel%20%2B%20Render-000000.svg)](DEPLOYMENT.md)
 
 </div>
 
@@ -18,7 +18,7 @@
 
 ## 🌟 Overview
 
-**ServiceOps** is a proprietary enterprise-grade IT Service Management (ITSM) and Incident Command platform designed for deployment exclusively on **Amazon Web Services (AWS)**. Engineered as a high-performance, modern alternative to legacy systems, ServiceOps unifies employee self-service, IT triage queues, SLA breach prevention, Configuration Management (CMDB), Major Incident War Rooms, and a cryptographic tamper-evident audit ledger into a single cohesive cloud solution.
+**ServiceOps** is an enterprise-grade IT Service Management (ITSM) and Incident Command platform engineered for cloud deployment with **Vercel** (Next.js frontend) and **Render** (NestJS core API + Managed PostgreSQL). Engineered as a high-performance, modern alternative to legacy systems, ServiceOps unifies employee self-service, IT triage queues, SLA breach prevention, Configuration Management (CMDB), Major Incident War Rooms, and a cryptographic tamper-evident audit ledger into a single cohesive platform.
 
 ---
 
@@ -34,37 +34,31 @@
 
 ---
 
-## ☁️ Production Deployment on Amazon Web Services (AWS)
+## ☁️ Production Deployment (Vercel + Render)
 
-ServiceOps is engineered for multi-AZ deployment on AWS with zero server management:
+ServiceOps splits cleanly across **Vercel** (edge-delivered Next.js UI + same-origin `/api/v1/*` proxy) and **Render** (persistent NestJS API, Socket.IO real-time engine, SLA scheduler, and PostgreSQL 16 database):
 
-### 1. Enterprise Serverless Stack (AWS ECS Fargate + Amazon RDS)
-- **Infrastructure as Code:** Provision the complete Multi-AZ VPC, Application Load Balancer, Amazon RDS PostgreSQL 16, and Amazon ECR registries using [`infra/aws/cloudformation.yml`](file:///d:/Project/ServiceOps/infra/aws/cloudformation.yml):
-  ```bash
-  aws cloudformation deploy \
-    --template-file infra/aws/cloudformation.yml \
-    --stack-name serviceops-prod \
-    --parameter-overrides EnvironmentName=serviceops-prod DBUsername=serviceopsadmin DBPassword=YourPassword123! \
-    --capabilities CAPABILITY_NAMED_IAM
-  ```
-- **Automated Container Push:** Build and push Docker images to Amazon ECR and trigger an ECS rolling deployment using [`deploy-aws.sh`](file:///d:/Project/ServiceOps/deploy-aws.sh):
-  ```bash
-  ./deploy-aws.sh
-  ```
+### 1. Backend & PostgreSQL on Render
+- Import the repository in Render using **New &rarr; Blueprint** — Render automatically detects [`render.yaml`](render.yaml) at the repository root.
+- Render provisions `serviceops-db` (PostgreSQL 16) and `serviceops-backend` (Node.js 20, `rootDir: backend`), pushes the Prisma schema, runs the idempotent bootstrap seed, and exposes `/api/v1/health/liveness`.
 
-### 2. Cost-Optimized Single EC2 Instance
-- Spin up an Amazon EC2 instance (`t3.medium`, Ubuntu 22.04 LTS) and paste [`infra/aws/ec2-user-data.sh`](file:///d:/Project/ServiceOps/infra/aws/ec2-user-data.sh) into the User Data field for zero-touch automated launch.
+### 2. Frontend on Vercel
+- Import the repository in Vercel with **Root Directory** set to `frontend` (configured by [`frontend/vercel.json`](frontend/vercel.json) and [`frontend/next.config.js`](frontend/next.config.js)).
+- Set `NEXT_PUBLIC_API_URL=/api/v1`, `BACKEND_INTERNAL_URL=https://<your-render-service>.onrender.com`, and `NEXT_PUBLIC_WS_URL=https://<your-render-service>.onrender.com`.
+- See [`DEPLOYMENT.md`](DEPLOYMENT.md) for the complete step-by-step walkthrough.
 
 ---
 
-## 🔑 Pre-Seeded Default Accounts
+## 🔑 Pre-Seeded Bootstrap Accounts
+
+When launched against a fresh database without existing administrator accounts, `prisma/seed.ts` creates two initial System Administrator accounts alongside roles, permissions, IT categories, and P1–P4 SLA policies:
 
 | Role | Email | Password | Access Scope |
 | :--- | :--- | :--- | :--- |
 | **System Administrator** | `admin@serviceops.com` | `Admin@123` | Full system governance, approvals, audit verification |
-| **IT Manager** | `manager@serviceops.com` | `Manager@123` | Queue triaging, War Room command, SLA policies |
-| **Support Agent** | `agent@serviceops.com` | `Agent@123` | Ticket resolution, private notes, CMDB asset lookup |
-| **Employee Requester** | `employee@serviceops.com` | `Employee@123` | Self-service catalog, public replies, closure acceptance |
+| **System Administrator** | `admin@serviceops.local` | `Password@123` | Alternate local/CLI administrator bootstrap account |
+
+*Additional Managers, Support Agents, and Employees can be provisioned from **User Management** or via self-service registration + admin approval.*
 
 ---
 
@@ -138,9 +132,8 @@ npm run dev
 
 ## 📚 Documentation & Specifications
 
-- ☁️ [AWS Production Deployment Guide](docs/ServiceOps_AWS_Production_Deployment_Guide.md) — Complete AWS ECS Fargate, ALB, Route 53, and RDS deployment manual.
-- 🏢 [SaaS Multi-Tenant Architecture Transformation Guide](docs/ServiceOps_SaaS_Architecture_Transformation_Guide.md) — Blueprint for converting ServiceOps into a commercial B2B SaaS platform on AWS.
-- 📘 [Infrastructure & Operations Manual](DEPLOYMENT.md) — Cloud operations, security controls, and disaster recovery.
+- 📘 [Cloud Deployment & Operations Guide (Vercel + Render)](DEPLOYMENT.md) — Step-by-step Vercel + Render Blueprint deployment, environment variables, health probes, and recovery.
+- 🏢 [SaaS Multi-Tenant Architecture Transformation Guide](docs/ServiceOps_SaaS_Architecture_Transformation_Guide.md) — Blueprint for converting ServiceOps into a multi-tenant B2B SaaS platform.
 - 📄 [Software Requirements Specification (IEEE 830 SRS)](docs/ServiceOps_Software_Requirements_Specification_SRS.md) — Complete requirements specification with Requirements Traceability Matrix (124/124 tests passed).
 - 💼 [Project Proposal & Executive Blueprint](docs/ServiceOps_Project_Proposal.md) — Business case, technical roadmap, and cost-benefit analysis.
 

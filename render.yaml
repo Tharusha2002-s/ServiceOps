@@ -1,0 +1,54 @@
+# Render Blueprint for ServiceOps Backend API + Managed PostgreSQL
+# Pair with Vercel for the Next.js frontend (see DEPLOYMENT.md).
+
+services:
+  - type: web
+    name: serviceops-backend
+    runtime: node
+    rootDir: backend
+    plan: free
+    healthCheckPath: /api/v1/health/liveness
+    buildCommand: npm install --include=dev && npx prisma generate && npm run build
+    startCommand: node node_modules/prisma/build/index.js db push --skip-generate && node dist/prisma/seed.js && node dist/src/main.js
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "20"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: REDIS_ENABLED
+        value: "false"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: serviceops-db
+          property: connectionString
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_ACCESS_EXPIRES_IN
+        value: 15m
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_EXPIRES_IN
+        value: 7d
+      - key: COOKIE_SECRET
+        generateValue: true
+      - key: CORS_ORIGIN
+        value: "*"
+      - key: FRONTEND_URL
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        sync: false
+      - key: BREVO_SENDER_NAME
+        value: ServiceOps Enterprise Support
+      - key: ADMIN_NOTIFICATION_EMAIL
+        sync: false
+
+databases:
+  - name: serviceops-db
+    databaseName: serviceops_db
+    user: serviceops
+    plan: free
+    postgresMajorVersion: "16"
