@@ -65,10 +65,12 @@ function LoginFormContent() {
     }
   }, [searchParams]);
 
-  // If already authenticated, redirect
-  if (isAuthenticated) {
-    router.push('/dashboard');
-  }
+  // If already authenticated, redirect cleanly inside effect
+  useEffect(() => {
+    if (isAuthenticated) {
+      router.push('/dashboard');
+    }
+  }, [isAuthenticated, router]);
 
   const clearFeedback = () => {
     setErrorMsg(null);

@@ -13,7 +13,7 @@ RUN npm ci
 
 COPY . .
 
-# Generate Prisma Client & Build Production Artifacts
+# Generate Prisma Client & Build Production Artifacts (including dist/prisma/seed.js)
 RUN npx prisma generate
 RUN npm run build
 
@@ -27,21 +27,17 @@ ENV NODE_ENV=production
 RUN apk add --no-cache curl openssl netcat-openbsd
 
 COPY package*.json ./
-RUN npm ci --only=production
+RUN npm ci --only=production && npm cache clean --force
 
 COPY prisma ./prisma/
 COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
 COPY --from=builder /app/node_modules/@prisma ./node_modules/@prisma
 COPY --from=builder /app/node_modules/prisma ./node_modules/prisma
-COPY --from=builder /app/node_modules/ts-node ./node_modules/ts-node
-COPY --from=builder /app/node_modules/typescript ./node_modules/typescript
 COPY --from=builder /app/dist ./dist
 COPY docker-entrypoint.sh ./docker-entrypoint.sh
-RUN chmod +x ./docker-entrypoint.sh
-
-RUN mkdir -p /app/uploads
+RUN sed -i 's/\r$//' ./docker-entrypoint.sh && chmod +x ./docker-entrypoint.sh && mkdir -p /app/uploads
 
 EXPOSE 4000
 
 ENTRYPOINT ["./docker-entrypoint.sh"]
-CMD ["node", "dist/src/main"]
+CMD ["node", "dist/src/main.js"]

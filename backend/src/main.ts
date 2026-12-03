@@ -1,4 +1,5 @@
 import { NestFactory } from '@nestjs/core';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
@@ -8,11 +9,19 @@ import { ConfigService } from '@nestjs/config';
 
 async function bootstrap() {
   const logger = new Logger('ServiceOpsBootstrap');
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+
+  // Trust reverse proxy headers (Nginx / AWS ALB) for req.ip & X-Forwarded-Proto
+  app.set('trust proxy', 1);
 
   const configService = app.get(ConfigService);
   const port = configService.get<number>('port') || 4000;
-  const corsOrigin = configService.get<string>('corsOrigin') || 'http://localhost:3000';
+  const corsOriginRaw = configService.get<string>('corsOrigin') || 'http://localhost:3000';
+  const allowedOrigins = corsOriginRaw
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  const allowAllOrigins = allowedOrigins.includes('*');
 
   // 0. OWASP Security Headers via Helmet
   app.use(
@@ -24,9 +33,17 @@ async function bootstrap() {
   // 1. Cookie Parser Middleware for Secure Refresh Tokens
   app.use(cookieParser(configService.get<string>('cookieSecret')));
 
-  // 2. Strict CORS Configuration for Next.js App Router
+  // 2. Flexible CORS Configuration (supports '*' reflection, comma-separated origins, or same-host)
   app.enableCors({
-    origin: corsOrigin,
+    origin: allowAllOrigins
+      ? true
+      : (origin, callback) => {
+        if (!origin || allowedOrigins.includes(origin)) {
+          callback(null, true);
+        } else {
+          callback(new Error(`CORS origin denied: ${origin}`), false);
+        }
+      },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],

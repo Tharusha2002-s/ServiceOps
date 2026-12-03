@@ -5,7 +5,6 @@ on:
     branches: [main]
 
 env:
-  AWS_REGION: us-east-1
   ECR_BACKEND_REPO: serviceops-backend
   ECR_FRONTEND_REPO: serviceops-frontend
   ECS_CLUSTER: serviceops-prod-cluster
@@ -14,7 +13,7 @@ env:
 
 jobs:
   # ============================================================================
-  # STAGE 1: Build & Test (Verification Gate)
+  # STAGE 1: Typecheck, Build & Unit Tests (Verification Gate)
   # ============================================================================
   test:
     name: Build & Test
@@ -60,9 +59,10 @@ jobs:
         run: |
           npx prisma generate
           npx prisma db push --skip-generate
+          npx tsc --noEmit
           npm test
 
-      - name: Verify Backend Build
+      - name: Verify Backend Production Build
         working-directory: backend
         run: npm run build
 
@@ -70,8 +70,10 @@ jobs:
         working-directory: frontend
         env:
           NEXT_PUBLIC_API_URL: /api/v1
+          BACKEND_INTERNAL_URL: http://backend:4000
         run: |
           npm ci
+          npx tsc --noEmit
           npm run build
 
   # ============================================================================
@@ -84,6 +86,7 @@ jobs:
     env:
       EC2_HOST: ${{ secrets.EC2_HOST }}
       EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+      RESOLVED_AWS_REGION: ${{ secrets.AWS_REGION || 'us-east-1' }}
 
     steps:
       - name: Checkout Code
@@ -94,7 +97,7 @@ jobs:
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ secrets.AWS_REGION || env.AWS_REGION }}
+          aws-region: ${{ env.RESOLVED_AWS_REGION }}
 
       - name: Log in to Amazon ECR
         id: login-ecr
@@ -121,6 +124,7 @@ jobs:
         run: |
           docker build \
             --platform linux/amd64 \
+            --build-arg BACKEND_INTERNAL_URL=http://backend:4000 \
             -t $ECR_REGISTRY/$ECR_FRONTEND_REPO:$IMAGE_TAG \
             -t $ECR_REGISTRY/$ECR_FRONTEND_REPO:latest \
             -f frontend/Dockerfile frontend/
@@ -133,22 +137,22 @@ jobs:
       # ------------------------------------------------------------------------
       - name: Deploy to Amazon ECS (Force New Deployment)
         run: |
-          echo "Triggering ECS Rolling Deployment..."
+          echo "Checking ECS Cluster in region $RESOLVED_AWS_REGION..."
           aws ecs update-service \
             --cluster $ECS_CLUSTER \
             --service $ECS_BACKEND_SERVICE \
             --force-new-deployment \
-            --region $AWS_REGION || echo "Notice: ECS cluster not yet active. Skipping ECS update."
+            --region $RESOLVED_AWS_REGION || echo "Notice: ECS cluster not yet active. Skipping ECS update."
 
           aws ecs update-service \
             --cluster $ECS_CLUSTER \
             --service $ECS_FRONTEND_SERVICE \
             --force-new-deployment \
-            --region $AWS_REGION || echo "Notice: ECS cluster not yet active. Skipping ECS update."
+            --region $RESOLVED_AWS_REGION || echo "Notice: ECS cluster not yet active. Skipping ECS update."
 
       # ------------------------------------------------------------------------
-      # DEPLOY TARGET B (Alternative): Deploy to AWS EC2 via SSH
-      # Only runs if EC2_HOST and EC2_SSH_KEY are configured in GitHub Secrets
+      # DEPLOY TARGET B: Deploy to AWS EC2 via SSH
+      # Runs automatically when EC2_HOST and EC2_SSH_KEY are set in GitHub Secrets
       # ------------------------------------------------------------------------
       - name: Deploy to AWS EC2 (if EC2 Secret Configured)
         if: env.EC2_HOST != '' && env.EC2_SSH_KEY != ''
@@ -158,9 +162,33 @@ jobs:
           username: ubuntu
           key: ${{ env.EC2_SSH_KEY }}
           script: |
+            set -e
             cd /opt/serviceops
-            aws ecr get-login-password --region ${{ env.AWS_REGION }} | docker login --username AWS --password-stdin ${{ steps.login-ecr.outputs.registry }}
-            docker pull ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_BACKEND_REPO }}:latest
-            docker pull ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_FRONTEND_REPO }}:latest
-            docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --remove-orphans
-            docker image prune -f
+            git fetch origin main && git reset --hard origin/main
+            [ -f .env ] || cp .env.example .env
+
+            REGION="${{ env.RESOLVED_AWS_REGION }}"
+            REGISTRY="${{ steps.login-ecr.outputs.registry }}"
+            TAG="${{ github.sha }}"
+
+            aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$REGISTRY"
+            docker pull "$REGISTRY/${{ env.ECR_BACKEND_REPO }}:$TAG"
+            docker pull "$REGISTRY/${{ env.ECR_FRONTEND_REPO }}:$TAG"
+            docker tag "$REGISTRY/${{ env.ECR_BACKEND_REPO }}:$TAG" serviceops-backend:latest
+            docker tag "$REGISTRY/${{ env.ECR_FRONTEND_REPO }}:$TAG" serviceops-frontend:latest
+
+            export BACKEND_IMAGE="serviceops-backend:latest"
+            export FRONTEND_IMAGE="serviceops-frontend:latest"
+            docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build --force-recreate --remove-orphans
+
+            echo "Waiting for backend liveness..."
+            for i in $(seq 1 20); do
+              if curl -sf http://localhost:4000/api/v1/health/liveness >/dev/null 2>&1; then
+                echo "ServiceOps backend is healthy!"
+                break
+              fi
+              sleep 3
+            done
+
+            docker image prune -a -f --filter "until=1h" >/dev/null 2>&1 || true
+            docker builder prune -f >/dev/null 2>&1 || true

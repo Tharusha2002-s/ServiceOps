@@ -9,6 +9,8 @@ RUN npm ci
 COPY . .
 
 # Build Next.js Production Assets
+ARG BACKEND_INTERNAL_URL=http://backend:4000
+ENV BACKEND_INTERNAL_URL=$BACKEND_INTERNAL_URL
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN mkdir -p /app/public && npm run build
 

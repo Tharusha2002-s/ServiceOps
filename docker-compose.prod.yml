@@ -1,14 +1,13 @@
 # Production & Observability Override Stack
-# Usage: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# Standard deployment: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+# With Prometheus/Grafana: docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile monitoring up -d
 
 services:
   backend:
     image: ${BACKEND_IMAGE:-serviceops-backend:latest}
     environment:
       REDIS_ENABLED: "true"
-      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost}
-    volumes:
-      - uploads_data:/app/uploads
+      CORS_ORIGIN: ${CORS_ORIGIN:-*}
 
   frontend:
     image: ${FRONTEND_IMAGE:-serviceops-frontend:latest}
@@ -31,6 +30,7 @@ services:
   prometheus:
     image: prom/prometheus:v2.54.1
     container_name: serviceops-prometheus
+    profiles: ["monitoring"]
     restart: unless-stopped
     depends_on:
       - backend
@@ -45,6 +45,7 @@ services:
   grafana:
     image: grafana/grafana:11.2.2
     container_name: serviceops-grafana
+    profiles: ["monitoring"]
     restart: unless-stopped
     depends_on:
       - prometheus
@@ -61,10 +62,7 @@ services:
       - serviceops-network
 
 volumes:
-  uploads_data:
-    name: serviceops_uploads_data
   prometheus_data:
     name: serviceops_prometheus_data
   grafana_data:
     name: serviceops_grafana_data
-

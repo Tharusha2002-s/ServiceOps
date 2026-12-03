@@ -2,15 +2,12 @@
 -- PostgreSQL database dump
 --
 
-\restrict eaxGHL7TwrW8APnRrc2pCdneNCY9hzL51WWv9vPnEYbPGmtd12RrdkJbheAwFlS
-
--- Dumped from database version 18.6
+-- Dumped from database version 18.6 (PG16 compatible dump)
 -- Dumped by pg_dump version 18.6
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
 SET idle_in_transaction_session_timeout = 0;
-SET transaction_timeout = 0;
 SET client_encoding = 'UTF8';
 SET standard_conforming_strings = on;
 SELECT pg_catalog.set_config('search_path', '', false);
@@ -1885,6 +1882,4 @@ ALTER TABLE ONLY public.user_roles
 --
 -- PostgreSQL database dump complete
 --
-
-\unrestrict eaxGHL7TwrW8APnRrc2pCdneNCY9hzL51WWv9vPnEYbPGmtd12RrdkJbheAwFlS
 

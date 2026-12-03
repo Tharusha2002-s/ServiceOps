@@ -4,6 +4,7 @@ import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '@/database/prisma.service';
 import { UserStatus } from '@prisma/client';
+import { extractRolesAndPermissions } from '@/common/constants/rbac.constants';
 
 export interface JwtPayload {
   sub: string;
@@ -55,14 +56,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
     }
 
     // Flatten roles and permissions for high-speed guard evaluation
-    const roles = user.userRoles.map((ur) => ur.role.name);
-    const permissionsSet = new Set<string>();
-
-    user.userRoles.forEach((ur) => {
-      ur.role.rolePermissions.forEach((rp) => {
-        permissionsSet.add(rp.permission.name);
-      });
-    });
+    const { roles, permissions } = extractRolesAndPermissions(user.userRoles);
 
     return {
       id: user.id,
@@ -72,7 +66,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
       department: user.department,
       jobTitle: user.jobTitle,
       roles,
-      permissions: Array.from(permissionsSet),
+      permissions,
     };
   }
 }

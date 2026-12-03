@@ -224,14 +224,20 @@ export default function DashboardPage() {
     fetchSlaData();
     fetchActiveOutage();
     fetchNotifications();
-    api.get('/tickets/categories').then((res) => setCategories(res.data?.data || []));
+    api
+      .get('/tickets/categories')
+      .then((res) => setCategories(res.data?.data || []))
+      .catch(() => {});
     api.get('/assets/my').then((res) => setMyAssets(res.data?.data || [])).catch(() => {});
 
     if (
       user?.roles.includes(RoleName.SYSTEM_ADMINISTRATOR) ||
       user?.roles.includes(RoleName.IT_MANAGER)
     ) {
-      api.get('/users').then((res) => setUsersList(res.data?.data || []));
+      api
+        .get('/users')
+        .then((res) => setUsersList(res.data?.data || []))
+        .catch(() => {});
     }
   }, [user, fetchTickets, fetchSlaData, fetchActiveOutage, fetchNotifications]);
 
@@ -256,9 +262,9 @@ export default function DashboardPage() {
 
     const wsUrl =
       process.env.NEXT_PUBLIC_WS_URL ||
-      (process.env.NEXT_PUBLIC_API_URL
-        ? process.env.NEXT_PUBLIC_API_URL.replace(/\/api\/v1\/?$/, '')
-        : 'http://127.0.0.1:4000');
+      (typeof window !== 'undefined' && window.location.port === '3000'
+        ? `${window.location.protocol}//${window.location.hostname}:4000`
+        : undefined);
 
     const socket: Socket = io(wsUrl, {
       auth: { token: accessToken },

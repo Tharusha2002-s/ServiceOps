@@ -15,6 +15,7 @@ import { ResetPasswordDto } from './dto/password-reset.dto';
 import * as argon2 from 'argon2';
 import * as crypto from 'crypto';
 import { RoleName, UserStatus } from '@prisma/client';
+import { extractRolesAndPermissions } from '@/common/constants/rbac.constants';
 
 @Injectable()
 export class AuthService {
@@ -138,13 +139,7 @@ export class AuthService {
     });
 
     // Compile roles and permissions
-    const roles = user.userRoles.map((ur) => ur.role.name);
-    const permissionsSet = new Set<string>();
-    user.userRoles.forEach((ur) => {
-      ur.role.rolePermissions.forEach((rp) => {
-        permissionsSet.add(rp.permission.name);
-      });
-    });
+    const { roles, permissions } = extractRolesAndPermissions(user.userRoles);
 
     return {
       id: user.id,
@@ -154,7 +149,7 @@ export class AuthService {
       department: user.department,
       jobTitle: user.jobTitle,
       roles,
-      permissions: Array.from(permissionsSet),
+      permissions,
     };
   }
 
@@ -281,13 +276,7 @@ export class AuthService {
     });
 
     // Generate new Access Token
-    const roles = user.userRoles.map((ur) => ur.role.name);
-    const permissionsSet = new Set<string>();
-    user.userRoles.forEach((ur) => {
-      ur.role.rolePermissions.forEach((rp) => {
-        permissionsSet.add(rp.permission.name);
-      });
-    });
+    const { roles, permissions } = extractRolesAndPermissions(user.userRoles);
 
     const payload = {
       sub: user.id,
@@ -325,7 +314,7 @@ export class AuthService {
       department: user.department,
       jobTitle: user.jobTitle,
       roles,
-      permissions: Array.from(permissionsSet),
+      permissions,
     };
 
     return {

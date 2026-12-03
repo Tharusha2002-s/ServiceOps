@@ -340,7 +340,10 @@ export class TicketsService {
           'Requesters may only confirm/reopen a RESOLVED ticket or cancel a NEW ticket.',
         );
       }
-    } else if (!user.permissions?.includes('ticket:update')) {
+    } else if (
+      !user.roles?.includes(RoleName.SYSTEM_ADMINISTRATOR) &&
+      !user.permissions?.includes('ticket:update')
+    ) {
       throw new ForbiddenException('Missing ticket:update permission');
     }
 

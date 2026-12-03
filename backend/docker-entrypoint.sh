@@ -5,13 +5,23 @@ echo "========================================================"
 echo "    ServiceOps Enterprise ITSM Engine — Initializing   "
 echo "========================================================"
 
-# 1. Wait for PostgreSQL readiness
-echo "[ServiceOps Entrypoint] Waiting for database connection..."
-until nc -z -v -w30 ${DB_HOST:-postgres} ${DB_PORT:-5432} 2>/dev/null || \
+# 1. Wait for PostgreSQL readiness (supports DATABASE_URL host/port parsing or DB_HOST/DB_PORT)
+RESOLVED_DB_HOST="${DB_HOST:-postgres}"
+RESOLVED_DB_PORT="${DB_PORT:-5432}"
+
+if [ -n "${DATABASE_URL:-}" ]; then
+  PARSED_HOST=$(node -e "try { const u = new URL(process.env.DATABASE_URL); if (u.hostname) console.log(u.hostname); } catch {}")
+  PARSED_PORT=$(node -e "try { const u = new URL(process.env.DATABASE_URL); if (u.port) console.log(u.port); } catch {}")
+  if [ -n "${PARSED_HOST}" ]; then RESOLVED_DB_HOST="${PARSED_HOST}"; fi
+  if [ -n "${PARSED_PORT}" ]; then RESOLVED_DB_PORT="${PARSED_PORT}"; fi
+fi
+
+echo "[ServiceOps Entrypoint] Waiting for PostgreSQL at ${RESOLVED_DB_HOST}:${RESOLVED_DB_PORT}..."
+until nc -z -w5 "${RESOLVED_DB_HOST}" "${RESOLVED_DB_PORT}" 2>/dev/null || \
       node -e "
         const net = require('net');
         const client = new net.Socket();
-        client.connect(${DB_PORT:-5432}, '${DB_HOST:-postgres}', () => {
+        client.connect(Number('${RESOLVED_DB_PORT}'), '${RESOLVED_DB_HOST}', () => {
           client.end();
           process.exit(0);
         });
@@ -22,35 +32,18 @@ until nc -z -v -w30 ${DB_HOST:-postgres} ${DB_PORT:-5432} 2>/dev/null || \
 done
 echo "[ServiceOps Entrypoint] PostgreSQL is ready!"
 
-# 2. Synchronize database schema via Prisma
-echo "[ServiceOps Entrypoint] Applying Prisma database schema..."
-npx prisma generate
-npx prisma db push --skip-generate
+# 2. Synchronize database schema via local Prisma CLI (no internet/npx download required)
+echo "[ServiceOps Entrypoint] Synchronizing Prisma database schema..."
+node node_modules/prisma/build/index.js db push --skip-generate
 
-# 3. Check if database is seeded, if not run initial seed
-echo "[ServiceOps Entrypoint] Checking database seed status..."
-node -e "
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
-async function check() {
-  try {
-    const userCount = await prisma.user.count();
-    if (userCount === 0) {
-      console.log('[ServiceOps Entrypoint] Database is unseeded. Running initial seed...');
-      require('child_process').execSync('npx ts-node prisma/seed.ts', { stdio: 'inherit' });
-      console.log('[ServiceOps Entrypoint] Seed completed successfully!');
-    } else {
-      console.log('[ServiceOps Entrypoint] Database already initialized with ' + userCount + ' users. Skipping seed.');
-    }
-  } catch (err) {
-    console.warn('[ServiceOps Entrypoint] Seed check warning:', err.message);
-  } finally {
-    await prisma.\$disconnect();
-    process.exit(0);
-  }
-}
-check();
-" || true
+# 3. Run idempotent bootstrap seed (ensures roles, permissions, categories, SLA policies & admin exist without wiping real data)
+echo "[ServiceOps Entrypoint] Verifying bootstrap roles, permissions, categories & SLA policies..."
+if [ -f "dist/prisma/seed.js" ]; then
+  node dist/prisma/seed.js
+else
+  echo "[ServiceOps Entrypoint] Error: dist/prisma/seed.js not found!" >&2
+  exit 1
+fi
 
 echo "========================================================"
 echo "    ServiceOps Engine Ready — Launching Server         "

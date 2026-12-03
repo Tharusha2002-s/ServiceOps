@@ -25,11 +25,19 @@ import { JwtAuthGuard } from '@/common/guards/jwt-auth.guard';
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
-  private setRefreshTokenCookie(res: Response, token: string) {
+  private isSecureCookieRequest(req?: Request): boolean {
+    if (process.env.COOKIE_SECURE === 'true') return true;
+    if (process.env.COOKIE_SECURE === 'false') return false;
+    const forwardedProto = req?.headers?.['x-forwarded-proto'];
+    const proto = Array.isArray(forwardedProto) ? forwardedProto[0] : forwardedProto;
+    return Boolean(req?.secure || proto?.split(',')[0]?.trim().toLowerCase() === 'https');
+  }
+
+  private setRefreshTokenCookie(res: Response, token: string, req?: Request) {
     res.cookie('refreshToken', token, {
       httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax', // or 'strict' depending on cross-origin setup
+      secure: this.isSecureCookieRequest(req),
+      sameSite: 'lax',
       path: '/api/v1/auth',
       maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
     });
@@ -53,7 +61,7 @@ export class AuthController {
     const tokens = await this.authService.login(user, ipAddress, userAgent);
 
     // Set secure HttpOnly cookie for Refresh Token
-    this.setRefreshTokenCookie(res, tokens.refreshToken);
+    this.setRefreshTokenCookie(res, tokens.refreshToken, req);
 
     return {
       statusCode: HttpStatus.OK,
@@ -84,7 +92,7 @@ export class AuthController {
     const result = await this.authService.refreshTokens(rawToken, ipAddress, userAgent);
 
     // Rotate the cookie with new cryptographic refresh token
-    this.setRefreshTokenCookie(res, result.refreshToken);
+    this.setRefreshTokenCookie(res, result.refreshToken, req);
 
     return {
       statusCode: HttpStatus.OK,
@@ -105,7 +113,12 @@ export class AuthController {
     if (rawToken) {
       await this.authService.logout(rawToken);
     }
-    res.clearCookie('refreshToken', { path: '/api/v1/auth' });
+    res.clearCookie('refreshToken', {
+      path: '/api/v1/auth',
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: this.isSecureCookieRequest(req),
+    });
     return {
       statusCode: HttpStatus.OK,
       message: 'Logged out successfully',

@@ -5,45 +5,104 @@ import {
   TicketPriority,
 } from '@prisma/client';
 import * as argon2 from 'argon2';
+import {
+  SYSTEM_PERMISSIONS,
+  ROLE_PERMISSION_ASSIGNMENTS,
+} from '../src/common/constants/rbac.constants';
 
 const prisma = new PrismaClient();
 
-async function main() {
-  console.log('--- [ServiceOps Clean Database Setup] Starting Real Production Base Seeding ---');
+async function ensureAdminAccount(
+  email: string,
+  plainPassword: string,
+  roleId: string,
+  forceResetPassword: boolean,
+) {
+  const existing = await prisma.user.findUnique({ where: { email } });
 
-  // 1. Purge all dummy operational records & mock users
-  console.log('Purging mock operational records from database...');
-  await prisma.notificationDelivery.deleteMany();
-  await prisma.notification.deleteMany();
-  await prisma.auditLog.deleteMany();
-  await prisma.incidentUpdate.deleteMany();
-  await prisma.ticketAttachment.deleteMany();
-  await prisma.ticketComment.deleteMany();
-  await prisma.ticketActivityLog.deleteMany();
-  await prisma.ticketSlaSnapshot.deleteMany();
-  await prisma.ticket.deleteMany();
-  await prisma.incident.deleteMany();
-  await prisma.knowledgeArticle.deleteMany();
-  await prisma.asset.deleteMany();
-  await prisma.refreshToken.deleteMany();
-  await prisma.passwordResetToken.deleteMany();
-
-  // Delete non-admin users and user-role relations
-  await prisma.userRole.deleteMany({
-    where: {
-      user: {
-        email: { not: 'admin@serviceops.local' },
+  if (!existing) {
+    const passwordHash = await argon2.hash(plainPassword, {
+      type: argon2.argon2id,
+      memoryCost: 65536,
+      timeCost: 3,
+      parallelism: 1,
+    });
+    const created = await prisma.user.create({
+      data: {
+        email,
+        passwordHash,
+        firstName: 'System',
+        lastName: 'Administrator',
+        department: 'IT Administration',
+        jobTitle: 'Principal Systems Administrator',
+        status: UserStatus.ACTIVE,
       },
-    },
-  });
-  await prisma.user.deleteMany({
-    where: {
-      email: { not: 'admin@serviceops.local' },
-    },
-  });
-  console.log('Cleaned all mock tickets, incidents, comments, assets, KB articles, and dummy users.');
+    });
+    await prisma.userRole.upsert({
+      where: { userId_roleId: { userId: created.id, roleId } },
+      update: {},
+      create: { userId: created.id, roleId },
+    });
+    console.log(`System Administrator user created: ${email}`);
+    return;
+  }
 
-  // 2. Seed Essential Roles
+  if (forceResetPassword) {
+    const passwordHash = await argon2.hash(plainPassword, {
+      type: argon2.argon2id,
+      memoryCost: 65536,
+      timeCost: 3,
+      parallelism: 1,
+    });
+    await prisma.user.update({
+      where: { id: existing.id },
+      data: {
+        passwordHash,
+        status: UserStatus.ACTIVE,
+        failedLoginAttempts: 0,
+        lockoutUntil: null,
+      },
+    });
+  }
+
+  await prisma.userRole.upsert({
+    where: { userId_roleId: { userId: existing.id, roleId } },
+    update: {},
+    create: { userId: existing.id, roleId },
+  });
+}
+
+async function main() {
+  const forceReset = process.env.SEED_FORCE_RESET === 'true';
+  console.log('--- [ServiceOps Bootstrap Seed] Starting Idempotent System Initialization ---');
+
+  // 1. Optional destructive wipe only when explicitly requested
+  if (forceReset) {
+    console.log('SEED_FORCE_RESET=true: Purging operational records from database...');
+    await prisma.notificationDelivery.deleteMany();
+    await prisma.notification.deleteMany();
+    await prisma.auditLog.deleteMany();
+    await prisma.incidentUpdate.deleteMany();
+    await prisma.ticketAttachment.deleteMany();
+    await prisma.ticketComment.deleteMany();
+    await prisma.ticketActivityLog.deleteMany();
+    await prisma.ticketSlaSnapshot.deleteMany();
+    await prisma.ticket.deleteMany();
+    await prisma.incident.deleteMany();
+    await prisma.knowledgeArticle.deleteMany();
+    await prisma.asset.deleteMany();
+    await prisma.refreshToken.deleteMany();
+    await prisma.passwordResetToken.deleteMany();
+
+    await prisma.userRole.deleteMany({
+      where: { user: { email: { not: 'admin@serviceops.local' } } },
+    });
+    await prisma.user.deleteMany({
+      where: { email: { not: 'admin@serviceops.local' } },
+    });
+  }
+
+  // 2. Ensure Essential Enterprise Roles
   const rolesData = [
     { name: RoleName.SYSTEM_ADMINISTRATOR, displayName: 'System Administrator', description: 'Full administrative access to platform configuration, users, and audit logs.' },
     { name: RoleName.IT_MANAGER, displayName: 'IT Manager', description: 'Supervises ticket queues, SLA compliance, escalations, reporting, and agent allocations.' },
@@ -62,32 +121,9 @@ async function main() {
   }
   console.log('Roles established: 4 enterprise roles');
 
-  // 3. Seed Granular Permissions & Mappings
-  const permissionsData = [
-    { name: 'ticket:create', module: 'tickets', description: 'Create new service requests and incidents' },
-    { name: 'ticket:read_own', module: 'tickets', description: 'View own submitted tickets' },
-    { name: 'ticket:read_assigned', module: 'tickets', description: 'View tickets assigned to current agent or team' },
-    { name: 'ticket:read_all', module: 'tickets', description: 'View all tickets in the system' },
-    { name: 'ticket:update', module: 'tickets', description: 'Update status, priority, and metadata of tickets' },
-    { name: 'ticket:assign', module: 'tickets', description: 'Assign or reassign tickets to agents' },
-    { name: 'ticket:internal_note', module: 'tickets', description: 'Create and view agent-only internal notes' },
-    { name: 'ticket:delete', module: 'tickets', description: 'Soft delete tickets' },
-    { name: 'incident:declare', module: 'incidents', description: 'Declare major incidents (P1/P2)' },
-    { name: 'incident:read', module: 'incidents', description: 'View incident registry and timeline' },
-    { name: 'incident:update', module: 'incidents', description: 'Update incident status and war room' },
-    { name: 'sla:view', module: 'sla', description: 'View SLA policies and compliance metrics' },
-    { name: 'sla:manage', module: 'sla', description: 'Configure SLA thresholds, escalation tiers, and business hours' },
-    { name: 'kb:read', module: 'knowledge', description: 'Browse and search public knowledge articles' },
-    { name: 'kb:manage', module: 'knowledge', description: 'Author, publish, and archive knowledge articles' },
-    { name: 'asset:read', module: 'assets', description: 'View IT asset inventory' },
-    { name: 'asset:manage', module: 'assets', description: 'Create, update, and link IT assets' },
-    { name: 'user:manage', module: 'admin', description: 'Create, edit, lock, and assign roles to users' },
-    { name: 'audit:read', module: 'admin', description: 'Inspect tamper-evident system audit trail' },
-    { name: 'reports:view', module: 'reports', description: 'Generate and export ITSM analytics and reports' },
-  ];
-
+  // 3. Ensure Granular Permissions & Role-Permission Mappings
   const permMap = new Map<string, string>();
-  for (const p of permissionsData) {
+  for (const p of SYSTEM_PERMISSIONS) {
     const perm = await prisma.permission.upsert({
       where: { name: p.name },
       update: { description: p.description, module: p.module },
@@ -96,30 +132,7 @@ async function main() {
     permMap.set(p.name, perm.id);
   }
 
-  const rolePermissionAssignments: Record<RoleName, string[]> = {
-    [RoleName.SYSTEM_ADMINISTRATOR]: permissionsData.map((p) => p.name),
-    [RoleName.IT_MANAGER]: [
-      'ticket:create', 'ticket:read_all', 'ticket:update', 'ticket:assign', 'ticket:internal_note',
-      'incident:declare', 'incident:read', 'incident:update',
-      'sla:view', 'sla:manage',
-      'kb:read', 'kb:manage',
-      'asset:read', 'asset:manage',
-      'reports:view', 'audit:read',
-    ],
-    [RoleName.IT_SUPPORT_AGENT]: [
-      'ticket:create', 'ticket:read_own', 'ticket:read_assigned', 'ticket:read_all', 'ticket:update', 'ticket:assign', 'ticket:internal_note',
-      'incident:declare', 'incident:read', 'incident:update',
-      'sla:view',
-      'kb:read', 'kb:manage',
-      'asset:read',
-    ],
-    [RoleName.EMPLOYEE]: [
-      'ticket:create', 'ticket:read_own',
-      'kb:read',
-    ],
-  };
-
-  for (const [roleName, permList] of Object.entries(rolePermissionAssignments)) {
+  for (const [roleName, permList] of Object.entries(ROLE_PERMISSION_ASSIGNMENTS)) {
     const roleId = rolesMap.get(roleName as RoleName)!;
     for (const pName of permList) {
       const permissionId = permMap.get(pName)!;
@@ -132,71 +145,28 @@ async function main() {
   }
   console.log('Role permissions established');
 
-  // 4. Seed ONLY Single System Administrator User
-  const defaultPassword = 'Password@123';
-  const passwordHash = await argon2.hash(defaultPassword, {
-    type: argon2.argon2id,
-    memoryCost: 65536,
-    timeCost: 3,
-    parallelism: 1,
-  });
-
-  const adminUser = await prisma.user.upsert({
-    where: { email: 'admin@serviceops.local' },
-    update: {
-      firstName: 'System',
-      lastName: 'Administrator',
-      department: 'IT Administration',
-      jobTitle: 'Principal Systems Administrator',
-      status: UserStatus.ACTIVE,
-    },
-    create: {
-      email: 'admin@serviceops.local',
-      passwordHash,
-      firstName: 'System',
-      lastName: 'Administrator',
-      department: 'IT Administration',
-      jobTitle: 'Principal Systems Administrator',
-      status: UserStatus.ACTIVE,
-    },
-  });
-
+  // 4. Ensure System Administrator Access (without resetting existing custom admin accounts)
   const adminRoleId = rolesMap.get(RoleName.SYSTEM_ADMINISTRATOR)!;
-  await prisma.userRole.upsert({
-    where: { userId_roleId: { userId: adminUser.id, roleId: adminRoleId } },
-    update: {},
-    create: { userId: adminUser.id, roleId: adminRoleId },
+  const adminUsersCount = await prisma.user.count({
+    where: { userRoles: { some: { role: { name: RoleName.SYSTEM_ADMINISTRATOR } } } },
   });
-  console.log('Single System Administrator user established: admin@serviceops.local');
 
-  // Also establish admin@serviceops.com for production access
-  const comPasswordHash = await argon2.hash('Admin@123', {
-    type: argon2.argon2id,
-    memoryCost: 65536,
-    timeCost: 3,
-    parallelism: 1,
-  });
-  const comAdminUser = await prisma.user.upsert({
-    where: { email: 'admin@serviceops.com' },
-    update: { passwordHash: comPasswordHash, status: UserStatus.ACTIVE },
-    create: {
-      email: 'admin@serviceops.com',
-      passwordHash: comPasswordHash,
-      firstName: 'System',
-      lastName: 'Administrator',
-      department: 'IT Administration',
-      jobTitle: 'Principal Systems Administrator',
-      status: UserStatus.ACTIVE,
-    },
-  });
-  await prisma.userRole.upsert({
-    where: { userId_roleId: { userId: comAdminUser.id, roleId: adminRoleId } },
-    update: {},
-    create: { userId: comAdminUser.id, roleId: adminRoleId },
-  });
-  console.log('Production System Administrator user established: admin@serviceops.com');
+  if (adminUsersCount === 0 || forceReset) {
+    await ensureAdminAccount('admin@serviceops.local', 'Password@123', adminRoleId, forceReset);
+    await ensureAdminAccount('admin@serviceops.com', 'Admin@123', adminRoleId, forceReset);
+  } else {
+    // Ensure existing default admin accounts keep their role binding without overwriting passwords
+    const existingLocal = await prisma.user.findUnique({ where: { email: 'admin@serviceops.local' } });
+    if (existingLocal) {
+      await ensureAdminAccount('admin@serviceops.local', 'Password@123', adminRoleId, false);
+    }
+    const existingCom = await prisma.user.findUnique({ where: { email: 'admin@serviceops.com' } });
+    if (existingCom) {
+      await ensureAdminAccount('admin@serviceops.com', 'Admin@123', adminRoleId, false);
+    }
+  }
 
-  // 5. Seed Core Categories (Hardware, Access, Software, Network, Workplace, Security)
+  // 5. Ensure Core Categories (Hardware, Access, Software, Network, Workplace, Security)
   const categoriesData = [
     { name: 'Hardware', code: 'HW', icon: '💻', description: 'Laptops, docks, screens, peripherals' },
     { name: 'Access', code: 'ACC', icon: '🔑', description: 'Accounts, mail, VPN, domain access' },
@@ -206,16 +176,19 @@ async function main() {
     { name: 'Security', code: 'SEC', icon: '🔒', description: 'Phishing reports, security badges, MFA tokens' },
   ];
 
-  for (const c of categoriesData) {
-    await prisma.category.upsert({
-      where: { code: c.code },
-      update: { name: c.name, icon: c.icon, description: c.description },
-      create: { name: c.name, code: c.code, icon: c.icon, description: c.description },
-    });
+  const categoryCount = await prisma.category.count();
+  if (categoryCount === 0 || forceReset) {
+    for (const c of categoriesData) {
+      await prisma.category.upsert({
+        where: { code: c.code },
+        update: { name: c.name, icon: c.icon, description: c.description },
+        create: { name: c.name, code: c.code, icon: c.icon, description: c.description },
+      });
+    }
+    console.log('Categories established: 6 IT service categories');
   }
-  console.log('Categories established: 6 IT service categories');
 
-  // 6. Seed SLA Policies (P1-P4)
+  // 6. Ensure SLA Policies (P1-P4)
   const slaPoliciesData = [
     {
       name: 'P1 - Critical Priority 24x7 Emergency Policy',
@@ -258,28 +231,13 @@ async function main() {
   for (const p of slaPoliciesData) {
     await prisma.slaPolicy.upsert({
       where: { priority: p.priority },
-      update: {
-        name: p.name,
-        description: p.description,
-        responseTargetMinutes: p.responseTargetMinutes,
-        resolutionTargetMinutes: p.resolutionTargetMinutes,
-        businessHoursOnly: p.businessHoursOnly,
-        warningThresholdPct: p.warningThresholdPct,
-      },
-      create: {
-        name: p.name,
-        priority: p.priority,
-        description: p.description,
-        responseTargetMinutes: p.responseTargetMinutes,
-        resolutionTargetMinutes: p.resolutionTargetMinutes,
-        businessHoursOnly: p.businessHoursOnly,
-        warningThresholdPct: p.warningThresholdPct,
-      },
+      update: {},
+      create: p,
     });
   }
-  console.log('SLA Policies established: 4 priority policy tiers (P1-P4)');
+  console.log('SLA Policies verified: 4 priority policy tiers (P1-P4)');
 
-  // 7. Seed Default Platform Settings
+  // 7. Ensure Default Platform Settings (non-destructive)
   const defaultSettings = [
     { key: 'organization_name', category: 'general', value: 'Northwind Internal IT' },
     { key: 'timezone', category: 'general', value: 'Asia/Colombo' },
@@ -290,13 +248,11 @@ async function main() {
   for (const s of defaultSettings) {
     await prisma.platformSetting.upsert({
       where: { key: s.key },
-      update: { value: s.value, category: s.category },
-      create: { key: s.key, value: s.value, category: s.category },
+      update: {},
+      create: s,
     });
   }
-  console.log('Platform settings established');
-
-  console.log('--- [ServiceOps Clean Setup] Database Initialized with ONLY System Administrator ---');
+  console.log('--- [ServiceOps Bootstrap Seed] System Initialization Complete ---');
 }
 
 main()

@@ -113,6 +113,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const hasPermission = (permission: string): boolean => {
     if (!user) return false;
+    if (user.roles.includes(RoleName.SYSTEM_ADMINISTRATOR)) return true;
     return user.permissions.includes(permission);
   };
 
