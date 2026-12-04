@@ -8,6 +8,7 @@ interface SlaManagementViewProps {
   policies: any[];
   metrics: any;
   breachedTickets: any[];
+  canManagePolicies?: boolean;
   onRefresh: () => void;
   onOpenTicket: (ticketNumber: string) => void;
 }
@@ -16,6 +17,7 @@ export function SlaManagementView({
   policies,
   metrics,
   breachedTickets,
+  canManagePolicies = false,
   onRefresh,
   onOpenTicket,
 }: SlaManagementViewProps) {
@@ -27,6 +29,7 @@ export function SlaManagementView({
   const [formBusinessHours, setFormBusinessHours] = useState(true);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
 
   const startEditPolicy = (policy: any) => {
     setEditingPolicy(policy);
@@ -36,6 +39,7 @@ export function SlaManagementView({
     setFormWarningPct(policy.warningThresholdPct || 75);
     setFormBusinessHours(policy.businessHoursOnly);
     setFeedback(null);
+    setFeedbackError(null);
   };
 
   const handleSavePolicy = async (e: React.FormEvent) => {
@@ -43,6 +47,7 @@ export function SlaManagementView({
     if (!editingPolicy) return;
     setSaving(true);
     setFeedback(null);
+    setFeedbackError(null);
     try {
       await api.post('/sla/policies', {
         name: formName,
@@ -56,7 +61,7 @@ export function SlaManagementView({
       setEditingPolicy(null);
       onRefresh();
     } catch (err: any) {
-      setFeedback(err?.response?.data?.message || 'Failed to update SLA policy');
+      setFeedbackError(err?.response?.data?.message || 'Failed to update SLA policy');
     } finally {
       setSaving(false);
     }
@@ -107,6 +112,25 @@ export function SlaManagementView({
         >
           <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
           <span>{feedback}</span>
+        </div>
+      )}
+
+      {feedbackError && (
+        <div
+          className="note"
+          style={{
+            marginBottom: 16,
+            background: '#fef2f2',
+            borderColor: '#fecaca',
+            color: '#991b1b',
+            fontWeight: 500,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
+          <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+          <span>{feedbackError}</span>
         </div>
       )}
 
@@ -276,15 +300,17 @@ export function SlaManagementView({
                 {formatMinutes(p.resolutionTargetMinutes)} {p.businessHoursOnly ? 'business hrs' : 'elapsed'}
               </span>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <span className="pill ok">Active (v1.0)</span>
-                <button
-                  className="btn btn-ghost"
-                  type="button"
-                  style={{ fontSize: 12, padding: '3px 8px' }}
-                  onClick={() => startEditPolicy(p)}
-                >
-                  Edit
-                </button>
+                <span className="pill ok">Active</span>
+                {canManagePolicies && (
+                  <button
+                    className="btn btn-ghost"
+                    type="button"
+                    style={{ fontSize: 12, padding: '3px 8px' }}
+                    onClick={() => startEditPolicy(p)}
+                  >
+                    Edit
+                  </button>
+                )}
               </div>
             </div>
           );

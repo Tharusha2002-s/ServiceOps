@@ -519,7 +519,7 @@
   .tcard + .tcard { margin-top: 8px; }
   .tcard:hover { border-color: var(--line-strong); }
 
-  .bars { display: grid; grid-template-columns: repeat(10, 1fr); gap: 8px; align-items: end; height: 160px; }
+  .bars { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; align-items: end; height: 160px; overflow-x: auto; }
   .bar-col { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; height: 100%; }
   .pair { display: flex; gap: 3px; align-items: flex-end; height: 130px; }
   .pair i { display: block; width: 8px; border-radius: 3px 3px 0 0; }

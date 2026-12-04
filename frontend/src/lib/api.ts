@@ -2,9 +2,18 @@ import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 
 // In-memory token storage (XSS immune - never stored in localStorage)
 let inMemoryAccessToken: string | null = null;
+const tokenListeners = new Set<(token: string | null) => void>();
+
+export const subscribeAccessToken = (listener: (token: string | null) => void) => {
+  tokenListeners.add(listener);
+  return () => {
+    tokenListeners.delete(listener);
+  };
+};
 
 export const setAccessToken = (token: string | null) => {
   inMemoryAccessToken = token;
+  tokenListeners.forEach((listener) => listener(token));
 };
 
 export const getAccessToken = (): string | null => {

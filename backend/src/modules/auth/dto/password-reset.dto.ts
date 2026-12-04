@@ -1,4 +1,4 @@
-import { IsEmail, IsNotEmpty, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsEmail, IsNotEmpty, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
 export class ForgotPasswordDto {
@@ -28,6 +28,8 @@ export class VerifyResetCodeDto {
   code: string;
 
   @ApiProperty({ example: 'employee@serviceops.local', required: false })
+  @IsOptional()
+  @IsEmail({}, { message: 'Please provide a valid work email address' })
   email?: string;
 }
 

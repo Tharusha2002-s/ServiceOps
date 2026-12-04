@@ -77,8 +77,18 @@ function getCategoryIcon(code?: string, className = 'w-4 h-4') {
 }
 
 export default function DashboardPage() {
-  const { user, accessToken, logout } = useAuth();
+  const { user, accessToken, logout, hasRole } = useAuth();
   const primaryRole = user?.roles[0] || RoleName.EMPLOYEE;
+  const isStaff = hasRole([
+    RoleName.IT_SUPPORT_AGENT,
+    RoleName.IT_MANAGER,
+    RoleName.SYSTEM_ADMINISTRATOR,
+  ]);
+  const isManagerOrAdmin = hasRole([
+    RoleName.IT_MANAGER,
+    RoleName.SYSTEM_ADMINISTRATOR,
+  ]);
+  const isAdmin = hasRole(RoleName.SYSTEM_ADMINISTRATOR);
 
   // View state: 'home' | 'desk' | 'assignment' | 'incidents' | 'notifications' | 'requests' | 'new' | 'ticket' | 'users' | 'sla'
   const [activeTab, setActiveTab] = useState('home');
@@ -168,30 +178,25 @@ export default function DashboardPage() {
     }
   }, []);
 
-  // Fetch SLA Policies, Metrics, Breaches
+  // Fetch SLA Policies, Metrics, Breaches (only for IT staff / managers / admins)
   const fetchSlaData = useCallback(async () => {
     try {
-      const pRes = await api.get('/sla/policies');
-      setSlaPolicies(pRes.data?.data || []);
-      if (
-        user?.roles.includes(RoleName.IT_MANAGER) ||
-        user?.roles.includes(RoleName.SYSTEM_ADMINISTRATOR) ||
-        user?.roles.includes(RoleName.IT_SUPPORT_AGENT)
-      ) {
-        const bRes = await api.get('/sla/breaches');
+      if (isStaff) {
+        const [pRes, bRes] = await Promise.all([
+          api.get('/sla/policies'),
+          api.get('/sla/breaches'),
+        ]);
+        setSlaPolicies(pRes.data?.data || []);
         setBreachedTickets(bRes.data?.data || []);
       }
-      if (
-        user?.roles.includes(RoleName.IT_MANAGER) ||
-        user?.roles.includes(RoleName.SYSTEM_ADMINISTRATOR)
-      ) {
+      if (isManagerOrAdmin) {
         const mRes = await api.get('/sla/metrics');
         setSlaMetrics(mRes.data?.data || null);
       }
     } catch (err) {
       console.error('Error fetching SLA data:', err);
     }
-  }, [user]);
+  }, [isStaff, isManagerOrAdmin]);
 
   // Fetch single ticket details
   const fetchTicketDetails = useCallback(async (tktNum: string) => {
@@ -230,16 +235,30 @@ export default function DashboardPage() {
       .catch(() => {});
     api.get('/assets/my').then((res) => setMyAssets(res.data?.data || [])).catch(() => {});
 
-    if (
-      user?.roles.includes(RoleName.SYSTEM_ADMINISTRATOR) ||
-      user?.roles.includes(RoleName.IT_MANAGER)
-    ) {
+    if (isManagerOrAdmin) {
       api
         .get('/users')
         .then((res) => setUsersList(res.data?.data || []))
         .catch(() => {});
     }
-  }, [user, fetchTickets, fetchSlaData, fetchActiveOutage, fetchNotifications]);
+  }, [user, isManagerOrAdmin, fetchTickets, fetchSlaData, fetchActiveOutage, fetchNotifications]);
+
+  // Honor email/notification deep links (/dashboard?ticket=<id> or ?incident=<id>)
+  useEffect(() => {
+    if (!user || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const linkedTicket = params.get('ticket');
+    const linkedIncident = params.get('incident');
+    if (linkedTicket) {
+      openTicketView(linkedTicket);
+    } else if (linkedIncident) {
+      if (!isStaff) {
+        setShowOutageModal(true);
+      } else {
+        openIncidentView(linkedIncident);
+      }
+    }
+  }, [user, isStaff]);
 
   // Live Knowledge Base ticket deflection while drafting a new request
   useEffect(() => {
@@ -484,7 +503,7 @@ export default function DashboardPage() {
       const match = tickets.find((t) => t.id === entityId);
       openTicketView(match?.ticketNumber || entityId);
     } else if (entityType === 'INCIDENT') {
-      if (primaryRole === RoleName.EMPLOYEE) {
+      if (!isStaff) {
         setShowOutageModal(true);
       } else {
         openIncidentView(entityId);
@@ -633,16 +652,14 @@ export default function DashboardPage() {
               <LayoutDashboard className="nav-icon" />
               <span>Home</span>
             </button>
-            {(primaryRole === RoleName.IT_SUPPORT_AGENT ||
-              primaryRole === RoleName.IT_MANAGER ||
-              primaryRole === RoleName.SYSTEM_ADMINISTRATOR) && (
+            {isStaff && (
               <button
                 type="button"
                 aria-current={activeTab === 'desk' || (activeTab === 'home' && primaryRole === RoleName.IT_SUPPORT_AGENT) ? 'page' : undefined}
                 onClick={() => handleNavClick('desk')}
               >
                 <Headphones className="nav-icon" />
-                <span>Agent Desk ({tickets.filter((t) => t.assigneeId === user?.id || t.assignee?.id === user?.id).length})</span>
+                <span>Agent Desk ({tickets.filter((t) => (t.assigneeId === user?.id || t.assignee?.id === user?.id) && t.status !== 'CLOSED' && t.status !== 'CANCELLED').length})</span>
               </button>
             )}
             <button
@@ -651,7 +668,7 @@ export default function DashboardPage() {
               onClick={() => handleNavClick('requests')}
             >
               <Inbox className="nav-icon" />
-              <span>{primaryRole === RoleName.EMPLOYEE ? `My Requests (${tickets.length})` : `All Tickets (${tickets.length})`}</span>
+              <span>{!isStaff ? `My Requests (${tickets.length})` : `All Tickets (${tickets.length})`}</span>
             </button>
             <button
               type="button"
@@ -661,9 +678,7 @@ export default function DashboardPage() {
               <PlusCircle className="nav-icon" />
               <span>New Request</span>
             </button>
-            {(primaryRole === RoleName.IT_MANAGER ||
-              primaryRole === RoleName.SYSTEM_ADMINISTRATOR ||
-              primaryRole === RoleName.IT_SUPPORT_AGENT) && (
+            {isStaff && (
               <button
                 type="button"
                 aria-current={activeTab === 'incidents' ? 'page' : undefined}
@@ -673,9 +688,7 @@ export default function DashboardPage() {
                 <span>Incidents {activeOutage ? '· 1 Active' : ''}</span>
               </button>
             )}
-            {(primaryRole === RoleName.IT_MANAGER ||
-              primaryRole === RoleName.SYSTEM_ADMINISTRATOR ||
-              primaryRole === RoleName.IT_SUPPORT_AGENT) && (
+            {isStaff && (
               <button
                 type="button"
                 aria-current={activeTab === 'sla' ? 'page' : undefined}
@@ -688,19 +701,17 @@ export default function DashboardPage() {
                 <span>SLA Policies {breachedTickets.length > 0 && `(${breachedTickets.length})`}</span>
               </button>
             )}
-            {(primaryRole === RoleName.IT_MANAGER ||
-              primaryRole === RoleName.SYSTEM_ADMINISTRATOR) && (
+            {isManagerOrAdmin && (
               <button
                 type="button"
                 aria-current={activeTab === 'assignment' ? 'page' : undefined}
                 onClick={() => handleNavClick('assignment')}
               >
                 <Shuffle className="nav-icon" />
-                <span>Assignment Desk ({tickets.filter((t) => !t.assigneeId && !t.assignee && t.status !== 'CLOSED' && t.status !== 'RESOLVED').length})</span>
+                <span>Assignment Desk ({tickets.filter((t) => !t.assigneeId && !t.assignee && t.status !== 'CLOSED' && t.status !== 'RESOLVED' && t.status !== 'CANCELLED').length})</span>
               </button>
             )}
-            {(primaryRole === RoleName.IT_MANAGER ||
-              primaryRole === RoleName.SYSTEM_ADMINISTRATOR) && (
+            {isManagerOrAdmin && (
               <button
                 type="button"
                 aria-current={activeTab === 'reports' ? 'page' : undefined}
@@ -710,18 +721,17 @@ export default function DashboardPage() {
                 <span>Reports &amp; Analytics</span>
               </button>
             )}
-            {(primaryRole === RoleName.IT_MANAGER ||
-              primaryRole === RoleName.SYSTEM_ADMINISTRATOR) && (
+            {isManagerOrAdmin && (
               <button
                 type="button"
                 aria-current={activeTab === 'users' ? 'page' : undefined}
                 onClick={() => handleNavClick('users')}
               >
                 <Users className="nav-icon" />
-                <span>{primaryRole === RoleName.SYSTEM_ADMINISTRATOR ? 'People & Roles' : 'Enterprise Directory'}</span>
+                <span>{isAdmin ? 'People & Roles' : 'Enterprise Directory'}</span>
               </button>
             )}
-            {primaryRole === RoleName.SYSTEM_ADMINISTRATOR && (
+            {isAdmin && (
               <button
                 type="button"
                 aria-current={activeTab === 'categories' ? 'page' : undefined}
@@ -731,8 +741,7 @@ export default function DashboardPage() {
                 <span>Categories</span>
               </button>
             )}
-            {(primaryRole === RoleName.IT_MANAGER ||
-              primaryRole === RoleName.SYSTEM_ADMINISTRATOR) && (
+            {isManagerOrAdmin && (
               <button
                 type="button"
                 aria-current={activeTab === 'audit' ? 'page' : undefined}
@@ -742,7 +751,7 @@ export default function DashboardPage() {
                 <span>Audit Trail</span>
               </button>
             )}
-            {primaryRole === RoleName.SYSTEM_ADMINISTRATOR && (
+            {isAdmin && (
               <button
                 type="button"
                 aria-current={activeTab === 'settings' ? 'page' : undefined}
@@ -760,9 +769,7 @@ export default function DashboardPage() {
               <BookOpen className="nav-icon" />
               <span>Knowledge Base</span>
             </button>
-            {(primaryRole === RoleName.IT_SUPPORT_AGENT ||
-              primaryRole === RoleName.IT_MANAGER ||
-              primaryRole === RoleName.SYSTEM_ADMINISTRATOR) && (
+            {isStaff && (
               <button
                 type="button"
                 aria-current={activeTab === 'assets' ? 'page' : undefined}
@@ -1120,7 +1127,7 @@ export default function DashboardPage() {
                 <div className="stats">
                   <div className="stat">
                     <span>Active requests</span>
-                    <strong>{tickets.filter((t) => t.status !== 'CLOSED').length}</strong>
+                    <strong>{tickets.filter((t) => t.status !== 'CLOSED' && t.status !== 'CANCELLED').length}</strong>
                     <em>Active queue</em>
                   </div>
                   <div className="stat warn">
@@ -1129,13 +1136,30 @@ export default function DashboardPage() {
                     <em>Action needed</em>
                   </div>
                   <div className="stat good">
-                    <span>Resolved this month</span>
+                    <span>Resolved total</span>
                     <strong>{tickets.filter((t) => t.status === 'RESOLVED' || t.status === 'CLOSED').length}</strong>
                     <em>Closed successfully</em>
                   </div>
                   <div className="stat">
                     <span>Avg. first response</span>
-                    <strong>38m</strong>
+                    <strong>
+                      {(() => {
+                        const responded = tickets.filter((t) => t.firstResponseAt && t.createdAt);
+                        if (responded.length === 0) return '—';
+                        const avgMins = Math.round(
+                          responded.reduce(
+                            (sum, t) =>
+                              sum +
+                              Math.max(
+                                1,
+                                (new Date(t.firstResponseAt).getTime() - new Date(t.createdAt).getTime()) / 60000,
+                              ),
+                            0,
+                          ) / responded.length,
+                        );
+                        return avgMins >= 60 ? `${Math.round(avgMins / 60)}h` : `${avgMins}m`;
+                      })()}
+                    </strong>
                     <em>SLA compliance</em>
                   </div>
                 </div>
@@ -1504,6 +1528,8 @@ export default function DashboardPage() {
                       <input
                         id="subject"
                         required
+                        minLength={5}
+                        maxLength={200}
                         value={formSubject}
                         onChange={(e) => setFormSubject(e.target.value)}
                         placeholder="Brief summary of the issue or request"
@@ -1542,6 +1568,8 @@ export default function DashboardPage() {
                       <textarea
                         id="desc"
                         required
+                        minLength={10}
+                        maxLength={5000}
                         value={formDesc}
                         onChange={(e) => setFormDesc(e.target.value)}
                         placeholder="Describe the problem, error messages, and steps already attempted..."
@@ -1666,20 +1694,52 @@ export default function DashboardPage() {
 
                   {/* Sidebar SLA Policy Preview */}
                   <aside className="stack">
-                    <div className="card">
-                      <h3>SLA that will apply</h3>
-                      <p className="mono" style={{ color: 'var(--copper)', fontWeight: 600 }}>
-                        {formCategory} · {formUrgency}
-                      </p>
-                      <div className="meta-list" style={{ marginTop: 12 }}>
-                        <div><dt>Response Target</dt><dd>{formUrgency === 'CRITICAL' ? '15 minutes' : formUrgency === 'HIGH' ? '1 hour' : '4 hours'}</dd></div>
-                        <div><dt>Resolution Target</dt><dd>{formUrgency === 'CRITICAL' ? '2 hours' : formUrgency === 'HIGH' ? '8 hours' : '24 hours'}</dd></div>
-                        <div><dt>Service Calendar</dt><dd>Mon–Fri 08:00–18:00</dd></div>
-                      </div>
-                      <p className="hint" style={{ marginTop: 12 }}>
-                        The deadlines are calculated and stored with this ticket. Later policy edits do not rewrite them.
-                      </p>
-                    </div>
+                    {(() => {
+                      let previewPriority = 'LOW_P4';
+                      if (formUrgency === 'CRITICAL') {
+                        previewPriority =
+                          formImpact === 'ORGANIZATION' || formImpact === 'DEPARTMENT'
+                            ? 'CRITICAL_P1'
+                            : 'HIGH_P2';
+                      } else if (formUrgency === 'HIGH') {
+                        previewPriority =
+                          formImpact === 'ORGANIZATION'
+                            ? 'CRITICAL_P1'
+                            : formImpact === 'DEPARTMENT'
+                              ? 'HIGH_P2'
+                              : 'MEDIUM_P3';
+                      } else if (formUrgency === 'MEDIUM') {
+                        previewPriority =
+                          formImpact === 'ORGANIZATION'
+                            ? 'HIGH_P2'
+                            : formImpact === 'DEPARTMENT'
+                              ? 'MEDIUM_P3'
+                              : 'LOW_P4';
+                      }
+                      const targets: Record<string, { label: string; resp: string; res: string; cal: string }> = {
+                        CRITICAL_P1: { label: 'Critical (P1)', resp: '15 minutes', res: '2 hours', cal: '24x7 Emergency' },
+                        HIGH_P2: { label: 'High (P2)', resp: '1 hour', res: '8 hours', cal: 'Mon–Fri 08:00–18:00' },
+                        MEDIUM_P3: { label: 'Medium (P3)', resp: '4 hours', res: '24 hours', cal: 'Mon–Fri 08:00–18:00' },
+                        LOW_P4: { label: 'Low (P4)', resp: '8 hours', res: '72 hours', cal: 'Mon–Fri 08:00–18:00' },
+                      };
+                      const preview = targets[previewPriority];
+                      return (
+                        <div className="card">
+                          <h3>SLA that will apply</h3>
+                          <p className="mono" style={{ color: 'var(--copper)', fontWeight: 600 }}>
+                            {formCategory} · {preview.label}
+                          </p>
+                          <div className="meta-list" style={{ marginTop: 12 }}>
+                            <div><dt>Response Target</dt><dd>{preview.resp}</dd></div>
+                            <div><dt>Resolution Target</dt><dd>{preview.res}</dd></div>
+                            <div><dt>Service Calendar</dt><dd>{preview.cal}</dd></div>
+                          </div>
+                          <p className="hint" style={{ marginTop: 12 }}>
+                            The deadlines are calculated and stored with this ticket. Later policy edits do not rewrite them.
+                          </p>
+                        </div>
+                      );
+                    })()}
                   </aside>
                 </div>
               </section>
@@ -1856,6 +1916,8 @@ export default function DashboardPage() {
                                 <textarea
                                   id="reply"
                                   required
+                                  minLength={2}
+                                  maxLength={5000}
                                   value={replyText}
                                   onChange={(e) => setReplyText(e.target.value)}
                                   placeholder="Write a message to the support team..."
@@ -1880,7 +1942,7 @@ export default function DashboardPage() {
                                       </span>
                                     </label>
                                     {/* Internal Note Toggle: strictly hidden from pure employees */}
-                                    {primaryRole !== RoleName.EMPLOYEE && (
+                                    {isStaff && (
                                       <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, cursor: 'pointer', margin: 0 }}>
                                         <input
                                           type="checkbox"
@@ -1981,7 +2043,7 @@ export default function DashboardPage() {
                           </div>
 
                           {/* Quick Status Shift for Support Agents */}
-                          {primaryRole !== RoleName.EMPLOYEE && selectedTicket.status !== 'CLOSED' && (
+                          {isStaff && selectedTicket.status !== 'CLOSED' && (
                             <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid var(--line)' }}>
                               <label style={{ fontSize: 12, fontWeight: 600 }}>Update Status</label>
                               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
@@ -2144,6 +2206,7 @@ export default function DashboardPage() {
                 policies={slaPolicies}
                 metrics={slaMetrics}
                 breachedTickets={breachedTickets}
+                canManagePolicies={isManagerOrAdmin}
                 onRefresh={() => {
                   fetchSlaData();
                   fetchTickets();

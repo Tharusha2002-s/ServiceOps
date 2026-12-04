@@ -147,6 +147,23 @@ export class SlaService {
   }
 
   /**
+   * Records staff first response on the SLA snapshot so SLA breach monitoring stays accurate.
+   */
+  async recordFirstResponse(ticketId: string, respondedAt: Date = new Date()) {
+    const snapshot = await this.prisma.ticketSlaSnapshot.findUnique({ where: { ticketId } });
+    if (!snapshot || snapshot.firstResponseAt) return;
+
+    const isResponseMet = respondedAt <= snapshot.responseDueAt;
+    await this.prisma.ticketSlaSnapshot.update({
+      where: { ticketId },
+      data: {
+        firstResponseAt: respondedAt,
+        isResponseMet,
+      },
+    });
+  }
+
+  /**
    * Handles SLA clock state changes: Pauses during PENDING_CUSTOMER and resumes upon customer interaction (BR-007).
    */
   async handleStatusTransition(ticketId: string, oldStatus: TicketStatus, newStatus: TicketStatus) {
@@ -154,6 +171,7 @@ export class SlaService {
     if (!snapshot) return;
 
     const now = new Date();
+    let effectiveResolutionDue = snapshot.resolutionDueAt;
 
     // 1. Entering PENDING_CUSTOMER -> PAUSE SLA CLOCK
     if (newStatus === TicketStatus.PENDING_CUSTOMER && oldStatus !== TicketStatus.PENDING_CUSTOMER) {
@@ -175,7 +193,7 @@ export class SlaService {
         const pausedMinutes = Math.max(1, Math.floor(pausedMs / (1000 * 60)));
 
         const newResponseDue = new Date(snapshot.responseDueAt.getTime() + pausedMs);
-        const newResolutionDue = new Date(snapshot.resolutionDueAt.getTime() + pausedMs);
+        effectiveResolutionDue = new Date(snapshot.resolutionDueAt.getTime() + pausedMs);
 
         await this.prisma.ticketSlaSnapshot.update({
           where: { ticketId },
@@ -183,7 +201,7 @@ export class SlaService {
             pausedAt: null,
             totalPausedMinutes: snapshot.totalPausedMinutes + pausedMinutes,
             responseDueAt: newResponseDue,
-            resolutionDueAt: newResolutionDue,
+            resolutionDueAt: effectiveResolutionDue,
             status: SlaStatus.ON_TRACK,
           },
         });
@@ -193,18 +211,20 @@ export class SlaService {
           where: { id: ticketId },
           data: {
             responseDueAt: newResponseDue,
-            resolutionDueAt: newResolutionDue,
+            resolutionDueAt: effectiveResolutionDue,
           },
         });
 
         this.logger.log(`SLA Clock RESUMED for ticket ${ticketId}. Deadlines extended by ${pausedMinutes} minutes.`);
       }
-      return;
+      if (newStatus !== TicketStatus.RESOLVED) {
+        return;
+      }
     }
 
-    // 3. Ticket RESOLVED -> Check Resolution Compliance
-    if (newStatus === TicketStatus.RESOLVED && !snapshot.resolvedAt) {
-      const isResolutionMet = now <= snapshot.resolutionDueAt;
+    // 3. Ticket RESOLVED (including re-resolution after reopen) -> Check Resolution Compliance
+    if (newStatus === TicketStatus.RESOLVED) {
+      const isResolutionMet = now <= effectiveResolutionDue;
       const isMetOverall = (snapshot.isResponseMet ?? true) && isResolutionMet;
 
       await this.prisma.ticketSlaSnapshot.update({
@@ -213,6 +233,22 @@ export class SlaService {
           resolvedAt: now,
           isResolutionMet,
           status: isMetOverall ? SlaStatus.MET : SlaStatus.BREACHED,
+        },
+      });
+      return;
+    }
+
+    // 4. Reopened from RESOLVED/CLOSED back into an active state -> clear stale resolution marker
+    if (
+      (oldStatus === TicketStatus.RESOLVED || oldStatus === TicketStatus.CLOSED) &&
+      newStatus !== TicketStatus.CLOSED
+    ) {
+      await this.prisma.ticketSlaSnapshot.update({
+        where: { ticketId },
+        data: {
+          resolvedAt: null,
+          isResolutionMet: null,
+          status: now > effectiveResolutionDue ? SlaStatus.BREACHED : SlaStatus.ON_TRACK,
         },
       });
     }

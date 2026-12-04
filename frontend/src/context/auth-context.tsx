@@ -1,7 +1,7 @@
 'use client';
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { api, setAccessToken, getAccessToken } from '@/lib/api';
+import { api, setAccessToken, subscribeAccessToken } from '@/lib/api';
 import { UserProfile, RoleName } from '@/types/auth';
 
 interface AuthContextType {
@@ -64,6 +64,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     checkInitialAuth();
+    return subscribeAccessToken((token) => setAccessTokenState(token));
   }, [checkInitialAuth]);
 
   const login = async (email: string, pass: string): Promise<UserProfile> => {

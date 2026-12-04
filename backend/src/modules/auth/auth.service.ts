@@ -442,7 +442,7 @@ export class AuthService {
     const normalized = email.toLowerCase().trim();
     const user = await this.prisma.user.findUnique({ where: { email: normalized } });
 
-    if (user && user.status !== UserStatus.DEACTIVATED) {
+    if (user && (user.status === UserStatus.ACTIVE || user.status === UserStatus.LOCKED)) {
       // Generate clean 6-digit numeric verification code (e.g. "492018")
       const resetCode = Math.floor(100000 + crypto.randomInt(900000)).toString();
       const tokenHash = this.hashToken(resetCode);
@@ -474,13 +474,19 @@ export class AuthService {
         });
 
       this.logger.log(
-        `[PASSWORD RESET CODE] Issued 6-digit verification code for ${normalized}: ${resetCode}`,
+        `[PASSWORD RESET CODE] Issued 6-digit verification code for ${normalized}`,
       );
     }
 
     return {
       message: 'OK',
     };
+  }
+
+  private assertResettableStatus(status: UserStatus) {
+    if (status !== UserStatus.ACTIVE && status !== UserStatus.LOCKED) {
+      throw new UnauthorizedException('Account cannot reset password in its current state');
+    }
   }
 
   /**
@@ -502,12 +508,7 @@ export class AuthService {
       throw new BadRequestException('Invalid or expired verification code');
     }
 
-    if (
-      record.user.status === UserStatus.DEACTIVATED ||
-      record.user.status === UserStatus.SUSPENDED
-    ) {
-      throw new UnauthorizedException('Account cannot reset password in its current state');
-    }
+    this.assertResettableStatus(record.user.status);
 
     if (email && record.user.email.toLowerCase() !== email.toLowerCase().trim()) {
       throw new BadRequestException('Verification code does not match this account');
@@ -533,12 +534,7 @@ export class AuthService {
       throw new BadRequestException('Invalid or expired password reset token');
     }
 
-    if (
-      record.user.status === UserStatus.DEACTIVATED ||
-      record.user.status === UserStatus.SUSPENDED
-    ) {
-      throw new UnauthorizedException('Account cannot reset password in its current state');
-    }
+    this.assertResettableStatus(record.user.status);
 
     const passwordHash = await argon2.hash(dto.newPassword, {
       type: argon2.argon2id,

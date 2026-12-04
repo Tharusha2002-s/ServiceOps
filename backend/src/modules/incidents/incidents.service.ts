@@ -144,7 +144,7 @@ export class IncidentsService {
         },
       },
       include: {
-        reporter: { select: { firstName: true, lastName: true } },
+        reporter: { select: { firstName: true, lastName: true, email: true } },
         commander: { select: { firstName: true, lastName: true } },
         updates: true,
       },
@@ -172,6 +172,10 @@ export class IncidentsService {
 
     void this.auditService.record({
       actorId: reporterId,
+      actorEmail: incident.reporter?.email,
+      actorName: incident.reporter
+        ? `${incident.reporter.firstName} ${incident.reporter.lastName}`
+        : undefined,
       action: 'incident.create',
       module: 'incidents',
       resourceType: 'Incident',
@@ -219,7 +223,7 @@ export class IncidentsService {
           : undefined,
       },
       include: {
-        reporter: { select: { firstName: true, lastName: true } },
+        reporter: { select: { firstName: true, lastName: true, email: true } },
         commander: { select: { firstName: true, lastName: true } },
         updates: true,
       },

@@ -33,15 +33,24 @@ export function AgentWorkspace({
     (t) => t.assigneeId === user?.id || t.assignee?.id === user?.id,
   );
 
-  // Unassigned tickets waiting for pickup
-  const unassignedTickets = tickets.filter((t) => !t.assigneeId && !t.assignee);
+  // Unassigned active tickets waiting for pickup
+  const unassignedTickets = tickets.filter(
+    (t) =>
+      !t.assigneeId &&
+      !t.assignee &&
+      t.status !== 'RESOLVED' &&
+      t.status !== 'CLOSED' &&
+      t.status !== 'CANCELLED',
+  );
   const highestPriorityUnassigned = unassignedTickets.find(
     (t) => t.priority === 'CRITICAL_P1' || t.priority === 'HIGH_P2',
   ) || unassignedTickets[0];
 
   // Evaluate SLA state of a ticket
   const getTicketUrgencyCategory = (t: any) => {
-    if (t.status === 'RESOLVED' || t.status === 'CLOSED') return 'resolved';
+    if (t.status === 'RESOLVED' || t.status === 'CLOSED' || t.status === 'CANCELLED') {
+      return 'resolved';
+    }
     if (!t.resolutionDueAt) return 'backlog';
 
     const now = Date.now();

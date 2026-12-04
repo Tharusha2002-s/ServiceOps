@@ -22,6 +22,7 @@ import { CreateTicketDto } from './dto/create-ticket.dto';
 import { UpdateTicketStatusDto } from './dto/update-ticket-status.dto';
 import { AssignTicketDto } from './dto/assign-ticket.dto';
 import { AddCommentDto } from './dto/add-comment.dto';
+import { LinkTicketAssetDto } from './dto/link-ticket-asset.dto';
 import { JwtAuthGuard } from '@/common/guards/jwt-auth.guard';
 import { RolesGuard } from '@/common/guards/roles.guard';
 import { PermissionsGuard } from '@/common/guards/permissions.guard';
@@ -129,13 +130,13 @@ export class TicketsController {
   @ApiOperation({ summary: 'Link or unlink an IT CMDB Asset on a ticket' })
   async linkAsset(
     @Param('id') id: string,
-    @Body('assetId') assetId: string | null,
+    @Body() dto: LinkTicketAssetDto,
     @CurrentUser() user: any,
   ) {
-    const updated = await this.ticketsService.linkAsset(id, assetId || null, user);
+    const updated = await this.ticketsService.linkAsset(id, dto.assetId || null, user);
     return {
       statusCode: HttpStatus.OK,
-      message: assetId ? 'Asset linked to ticket' : 'Asset unlinked from ticket',
+      message: dto.assetId ? 'Asset linked to ticket' : 'Asset unlinked from ticket',
       data: updated,
     };
   }

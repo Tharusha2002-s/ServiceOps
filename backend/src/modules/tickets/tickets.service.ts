@@ -164,8 +164,21 @@ export class TicketsService {
       },
     });
 
-    // Create immutable SLA Policy Snapshot (ADR-007)
-    await this.slaService.snapshotTicketSla(ticket.id, sla.priority, ticket.createdAt);
+    // Create immutable SLA Policy Snapshot (ADR-007) and align core ticket deadlines
+    const slaSnapshotResult = await this.slaService.snapshotTicketSla(
+      ticket.id,
+      sla.priority,
+      ticket.createdAt,
+    );
+    await this.prisma.ticket.update({
+      where: { id: ticket.id },
+      data: {
+        responseDueAt: slaSnapshotResult.responseDueAt,
+        resolutionDueAt: slaSnapshotResult.resolutionDueAt,
+      },
+    });
+    ticket.responseDueAt = slaSnapshotResult.responseDueAt;
+    ticket.resolutionDueAt = slaSnapshotResult.resolutionDueAt;
 
     // Notify requester (confirmation) & Managers (new triage arrival) asynchronously
     void this.notificationsService.dispatch({
@@ -623,13 +636,15 @@ export class TicketsService {
     });
 
     if (isFirstAgentResponse) {
+      const respondedAt = new Date();
       await this.prisma.ticket.update({
         where: { id: ticketId },
         data: {
-          firstResponseAt: new Date(),
+          firstResponseAt: respondedAt,
           status: ticket.status === TicketStatus.ASSIGNED ? TicketStatus.IN_PROGRESS : ticket.status,
         },
       });
+      await this.slaService.recordFirstResponse(ticketId, respondedAt);
     }
 
     const authorName = `${comment.author.firstName} ${comment.author.lastName}`;

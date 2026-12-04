@@ -13,6 +13,7 @@ import { ApiTags, ApiOperation, ApiBearerAuth, ApiResponse } from '@nestjs/swagg
 import { UsersService } from './users.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserRoleDto } from './dto/update-user-role.dto';
+import { UpdateUserStatusDto } from './dto/update-user-status.dto';
 import { JwtAuthGuard } from '@/common/guards/jwt-auth.guard';
 import { RolesGuard } from '@/common/guards/roles.guard';
 import { PermissionsGuard } from '@/common/guards/permissions.guard';
@@ -70,13 +71,13 @@ export class UsersController {
   @ApiOperation({ summary: 'Update user account status (e.g. SUSPENDED, ACTIVE, LOCKED)' })
   async setStatus(
     @Param('id') id: string,
-    @Body('status') status: UserStatus,
+    @Body() dto: UpdateUserStatusDto,
     @Request() req: any,
   ) {
-    const updated = await this.usersService.setUserStatus(id, status, req.user);
+    const updated = await this.usersService.setUserStatus(id, dto.status, req.user);
     return {
       statusCode: HttpStatus.OK,
-      message: `User status transitioned to ${status}`,
+      message: `User status transitioned to ${dto.status}`,
       data: updated,
     };
   }
