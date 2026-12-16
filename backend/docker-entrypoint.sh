@@ -32,16 +32,37 @@ until nc -z -w5 "${RESOLVED_DB_HOST}" "${RESOLVED_DB_PORT}" 2>/dev/null || \
 done
 echo "[ServiceOps Entrypoint] PostgreSQL is ready!"
 
-# 2. Synchronize database schema via local Prisma CLI (no internet/npx download required)
-echo "[ServiceOps Entrypoint] Synchronizing Prisma database schema..."
-node node_modules/prisma/build/index.js db push --skip-generate
+# 2. Synchronize the Prisma schema when explicitly enabled.
+if [ "${RUN_DB_INIT:-true}" = "true" ]; then
+  echo "[ServiceOps Entrypoint] Synchronizing Prisma database schema..."
+  ATTEMPT=1
+  until node node_modules/prisma/build/index.js db push --skip-generate; do
+    if [ "$ATTEMPT" -ge 3 ]; then
+      echo "[ServiceOps Entrypoint] Error: Prisma schema push failed after 3 attempts!" >&2
+      exit 1
+    fi
+    ATTEMPT=$((ATTEMPT + 1))
+    echo "[ServiceOps Entrypoint] Schema sync contention — retrying in 3s (attempt ${ATTEMPT}/3)..."
+    sleep 3
+  done
 
-# 3. Run idempotent bootstrap seed (ensures roles, permissions, categories, SLA policies & admin exist without wiping real data)
-echo "[ServiceOps Entrypoint] Verifying bootstrap roles, permissions, categories & SLA policies..."
-if [ -f "dist/prisma/seed.js" ]; then
-  node dist/prisma/seed.js
+fi
+
+# 3. Initialize required RBAC metadata and the configured administrator (idempotent).
+echo "[ServiceOps Entrypoint] Initializing administrator account and required access-control records..."
+if [ -f "dist/prisma/bootstrap-admin.js" ]; then
+  BOOTSTRAP_ATTEMPT=1
+  until node dist/prisma/bootstrap-admin.js; do
+    if [ "$BOOTSTRAP_ATTEMPT" -ge 3 ]; then
+      echo "[ServiceOps Entrypoint] Error: Administrator initialization failed after 3 attempts!" >&2
+      exit 1
+    fi
+    BOOTSTRAP_ATTEMPT=$((BOOTSTRAP_ATTEMPT + 1))
+    echo "[ServiceOps Entrypoint] Initialization contention — retrying in 3s (attempt ${BOOTSTRAP_ATTEMPT}/3)..."
+    sleep 3
+  done
 else
-  echo "[ServiceOps Entrypoint] Error: dist/prisma/seed.js not found!" >&2
+  echo "[ServiceOps Entrypoint] Error: dist/prisma/bootstrap-admin.js not found!" >&2
   exit 1
 fi
 

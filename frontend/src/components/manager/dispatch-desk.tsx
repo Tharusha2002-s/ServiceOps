@@ -26,9 +26,16 @@ export function DispatchDesk({
   // Soft-cap capacity per agent
   const CAPACITY_LIMIT = 5;
 
-  // Unassigned tickets sorted by priority urgency
+  // Unassigned active tickets sorted by priority urgency
   const unassignedTickets = tickets
-    .filter((t) => !t.assigneeId && !t.assignee && t.status !== 'CLOSED' && t.status !== 'RESOLVED')
+    .filter(
+      (t) =>
+        !t.assigneeId &&
+        !t.assignee &&
+        t.status !== 'CLOSED' &&
+        t.status !== 'RESOLVED' &&
+        t.status !== 'CANCELLED',
+    )
     .sort((a, b) => {
       const pOrder: Record<string, number> = {
         CRITICAL_P1: 1,
@@ -39,9 +46,13 @@ export function DispatchDesk({
       return (pOrder[a.priority] || 5) - (pOrder[b.priority] || 5);
     });
 
-  // Calculate workload per agent
-  const supportAgents = agents.filter((u) =>
-    u.userRoles?.some((ur: any) => ur.role?.name === 'IT_SUPPORT_AGENT' || ur.role?.name === 'IT_MANAGER'),
+  // Calculate workload per active support agent
+  const supportAgents = agents.filter(
+    (u) =>
+      u.status === 'ACTIVE' &&
+      u.userRoles?.some(
+        (ur: any) => ur.role?.name === 'IT_SUPPORT_AGENT' || ur.role?.name === 'IT_MANAGER',
+      ),
   );
 
   const getAgentActiveTickets = (agentId: string) => {
@@ -49,7 +60,8 @@ export function DispatchDesk({
       (t) =>
         (t.assigneeId === agentId || t.assignee?.id === agentId) &&
         t.status !== 'CLOSED' &&
-        t.status !== 'RESOLVED',
+        t.status !== 'RESOLVED' &&
+        t.status !== 'CANCELLED',
     );
   };
 

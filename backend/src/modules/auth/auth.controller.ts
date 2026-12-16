@@ -9,9 +9,10 @@ import {
   HttpStatus,
   UseGuards,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Request, Response } from 'express';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
-import { AuthService } from './auth.service';
+import { AuthService, parseDurationToMs } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { RegisterDto } from './dto/register.dto';
@@ -23,7 +24,15 @@ import { JwtAuthGuard } from '@/common/guards/jwt-auth.guard';
 @ApiTags('Authentication')
 @Controller('api/v1/auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) { }
+  constructor(
+    private readonly authService: AuthService,
+    private readonly configService: ConfigService,
+  ) {}
+
+  private getRefreshCookieMaxAgeMs(): number {
+    const raw = this.configService.get<string>('jwt.refreshExpiresIn') || '7d';
+    return parseDurationToMs(raw, 7 * 24 * 60 * 60 * 1000);
+  }
 
   private isSecureCookieRequest(req?: Request): boolean {
     if (process.env.COOKIE_SECURE === 'true') return true;
@@ -39,7 +48,7 @@ export class AuthController {
       secure: this.isSecureCookieRequest(req),
       sameSite: 'lax',
       path: '/api/v1/auth',
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+      maxAge: this.getRefreshCookieMaxAgeMs(),
     });
   }
 
@@ -104,9 +113,9 @@ export class AuthController {
     };
   }
 
+  @Public()
   @Post('logout')
   @HttpCode(HttpStatus.OK)
-  @ApiBearerAuth()
   @ApiOperation({ summary: 'Revoke active refresh token session and clear cookies' })
   async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const rawToken = req.cookies?.refreshToken || req.body?.refreshToken;
@@ -145,7 +154,7 @@ export class AuthController {
     const user = await this.authService.register(registerDto);
     return {
       statusCode: HttpStatus.CREATED,
-      message: 'Account registered with Employee role. Please sign in.',
+      message: user.message,
       data: user,
     };
   }

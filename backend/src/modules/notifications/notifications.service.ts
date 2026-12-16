@@ -58,19 +58,35 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   async onModuleInit() {
-    const host = this.configService.get<string>('redis.host') || 'localhost';
-    const port = this.configService.get<number>('redis.port') || 6379;
-    const password = this.configService.get<string>('redis.password');
+    const redisUrl = this.configService.get<string>('redis.url') || process.env.REDIS_URL;
+    let host = this.configService.get<string>('redis.host') || 'localhost';
+    let port = this.configService.get<number>('redis.port') || 6379;
+    let password = this.configService.get<string>('redis.password');
+    let useTls = this.configService.get<boolean>('redis.tls') || false;
+
+    if (redisUrl) {
+      try {
+        const parsed = new URL(redisUrl);
+        if (parsed.hostname) host = parsed.hostname;
+        if (parsed.port) port = parseInt(parsed.port, 10) || 6379;
+        if (parsed.password) password = decodeURIComponent(parsed.password);
+        if (parsed.protocol === 'rediss:') useTls = true;
+      } catch {
+        this.logger.warn('Invalid REDIS_URL provided; falling back to REDIS_HOST/REDIS_PORT.');
+      }
+    }
 
     if (process.env.REDIS_ENABLED === 'false') {
       this.logger.log('REDIS_ENABLED=false; using in-process async email queue worker.');
       return;
     }
 
+    const tlsOption = useTls ? {} : undefined;
     const probe = new Redis({
       host,
       port,
       password,
+      tls: tlsOption,
       lazyConnect: true,
       connectTimeout: 450,
       maxRetriesPerRequest: 1,
@@ -86,7 +102,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       await probe.quit();
 
       if (pong === 'PONG') {
-        const connection = { host, port, password, maxRetriesPerRequest: null };
+        const connection = { host, port, password, tls: tlsOption, maxRetriesPerRequest: null };
         this.queue = new Queue<EmailJobData>(QUEUE_NAME, {
           connection,
           defaultJobOptions: {
@@ -96,6 +112,9 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
             removeOnFail: 200,
           },
         });
+        this.queue.on('error', (err) => {
+          this.logger.warn(`BullMQ queue error: ${err.message}`);
+        });
         this.worker = new Worker<EmailJobData>(
           QUEUE_NAME,
           async (job: Job<EmailJobData>) => {
@@ -103,6 +122,9 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
           },
           { connection, concurrency: 5 },
         );
+        this.worker.on('error', (err) => {
+          this.logger.warn(`BullMQ worker error: ${err.message}`);
+        });
         this.worker.on('failed', (job, err) => {
           this.logger.warn(`BullMQ email job ${job?.id} failed: ${err.message}`);
         });

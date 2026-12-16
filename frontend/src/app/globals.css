@@ -480,7 +480,8 @@
   .filters button, .seg button {
     border: 1px solid var(--line-strong); background: transparent; border-radius: 99px; padding: 6px 10px; font-size: 13px;
   }
-  .filters button[aria-pressed="true"], .seg button[aria-pressed="true"], .tabs button[aria-pressed="true"] { background: var(--ink); color: white; border-color: var(--ink); }
+  .filters button[aria-pressed="true"], .filters button.active, .seg button[aria-pressed="true"], .tabs button[aria-pressed="true"] { background: var(--ink); color: white; border-color: var(--ink); }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
   tr.clickable:focus-visible { outline: 2px solid var(--copper); outline-offset: -2px; }
 
   .cats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
@@ -1170,7 +1171,7 @@
     .auth { grid-template-columns: 1fr; }
     .auth-story { padding: 32px 24px; }
     .auth-story h1 { font-size: 40px; }
-    .stats, .cats, .split, .split-3, .layout-ticket, .service-grid, .radio-card-group, .health-grid { grid-template-columns: 1fr; }
+    .stats, .cats, .split, .split-3, .grid-2, .layout-ticket, .service-grid, .radio-card-group, .health-grid { grid-template-columns: 1fr; }
     .threat-alert, .pickup-banner { flex-direction: column; align-items: flex-start; }
     .stepper { flex-wrap: wrap; gap: 12px; justify-content: flex-start; }
     .stepper::before { display: none; }

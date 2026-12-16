@@ -13,15 +13,18 @@ export default () => ({
   },
   cookieSecret: process.env.COOKIE_SECRET || 'dev_cookie_signing_secret_serviceops_2026',
   redis: {
+    url: process.env.REDIS_URL || undefined,
     host: process.env.REDIS_HOST || 'localhost',
     port: parseInt(process.env.REDIS_PORT, 10) || 6379,
     password: process.env.REDIS_PASSWORD || undefined,
+    tls: process.env.REDIS_TLS === 'true',
   },
   smtp: {
-    host: process.env.SMTP_HOST || 'smtp.serviceops.local',
+    host: process.env.SMTP_HOST || '',
     port: parseInt(process.env.SMTP_PORT, 10) || 587,
-    user: process.env.SMTP_USER || 'no-reply@serviceops.local',
-    pass: process.env.SMTP_PASS || 'secret',
+    secure: process.env.SMTP_SECURE === 'true',
+    user: process.env.SMTP_USER || '',
+    pass: process.env.SMTP_PASS || '',
     from: process.env.SMTP_FROM || 'ServiceOps IT Support Desk <no-reply@serviceops.local>',
   },
 });

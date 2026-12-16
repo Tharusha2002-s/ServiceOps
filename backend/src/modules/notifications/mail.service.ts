@@ -72,6 +72,16 @@ export class MailService {
       process.env.FRONTEND_URL ||
       'http://localhost:3000';
 
+    const smtpHost = (
+      this.configService.get<string>('smtp.host') ||
+      process.env.SMTP_HOST ||
+      ''
+    ).trim();
+    const smtpPort = this.configService.get<number>('smtp.port') || parseInt(process.env.SMTP_PORT || '587', 10) || 587;
+    const smtpSecure = this.configService.get<boolean>('smtp.secure') || process.env.SMTP_SECURE === 'true' || smtpPort === 465;
+    const smtpUser = (this.configService.get<string>('smtp.user') || process.env.SMTP_USER || '').trim();
+    const smtpPass = (this.configService.get<string>('smtp.pass') || process.env.SMTP_PASS || '').trim();
+
     if (this.brevoApiKey) {
       this.mode = 'brevo-api';
       this.transporter = nodemailer.createTransport({ jsonTransport: true });
@@ -87,6 +97,15 @@ export class MailService {
       this.logger.log(
         `MailService configured with Brevo SMTP Relay (smtp-relay.brevo.com:587) for login: ${this.brevoSmtpLogin}`,
       );
+    } else if (smtpHost && smtpUser && smtpPass) {
+      this.mode = 'smtp';
+      this.transporter = nodemailer.createTransport({
+        host: smtpHost,
+        port: smtpPort,
+        secure: smtpSecure,
+        auth: { user: smtpUser, pass: smtpPass },
+      });
+      this.logger.log(`MailService configured with SMTP relay (${smtpHost}:${smtpPort}).`);
     } else {
       this.mode = 'dev-json';
       this.transporter = this.fallbackTransporter;
@@ -96,12 +115,23 @@ export class MailService {
     }
   }
 
+  private escapeHtml(value: string): string {
+    return String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   /**
    * Dispatches an email using Brevo REST API, Brevo SMTP, or local development transport.
    */
   async sendEmail(
     payload: EmailSendPayload,
   ): Promise<{ messageId: string; mode: string }> {
+    let lastProviderError: Error | null = null;
+
     // 1. Primary Brevo REST API Dispatch (for xkeysib keys)
     if (this.brevoApiKey && this.brevoApiKey.trim().length > 0) {
       try {
@@ -126,7 +156,7 @@ export class MailService {
             subject: payload.subject,
             htmlContent:
               payload.html ||
-              `<div style="font-family:sans-serif;line-height:1.6;color:#1c1915;">${payload.text.replace(/\n/g, '<br/>')}</div>`,
+              `<div style="font-family:sans-serif;line-height:1.6;color:#1c1915;">${this.escapeHtml(payload.text).replace(/\n/g, '<br/>')}</div>`,
             textContent: payload.text,
           }),
         });
@@ -143,6 +173,7 @@ export class MailService {
           this.logger.warn(
             `[BREVO API ERROR] (${res.status}): ${errText}`,
           );
+          lastProviderError = new Error(`Brevo API error (${res.status}): ${errText}`);
           if (errText.includes('unrecognised IP address') || errText.includes('authorised_ips')) {
             this.logger.warn(
               `⚠️ [BREVO ACTION REQUIRED] Brevo blocked this email because 'Authorized IPs' is turned ON in your Brevo account. Open: https://app.brevo.com/security/authorised_ips to add your IP or disable IP restrictions.`,
@@ -150,6 +181,7 @@ export class MailService {
           }
         }
       } catch (err: any) {
+        lastProviderError = err instanceof Error ? err : new Error(String(err?.message || err));
         this.logger.warn(`[BREVO API EXCEPTION] ${err?.message} — attempting SMTP relay if configured`);
       }
     }
@@ -179,13 +211,38 @@ export class MailService {
         );
         return { messageId: info.messageId, mode: 'brevo-smtp' };
       } catch (err: any) {
+        lastProviderError = err instanceof Error ? err : new Error(String(err?.message || err));
         this.logger.warn(
           `[BREVO SMTP FAILED] ${err?.message}. Note: Brevo requires the specific SMTP Login username shown in Brevo Dashboard -> Settings -> SMTP & API -> SMTP. Ensure BREVO_SMTP_LOGIN is set in backend/.env.`,
         );
       }
     }
 
-    // 3. Fallback Local Development Transport (Safe In-Memory Capture, Never Throws)
+    // 3. Generic SMTP Dispatch (e.g. AWS SES SMTP or Enterprise SMTP Gateway)
+    if (this.mode === 'smtp') {
+      try {
+        const info = await this.transporter.sendMail({
+          from: `"${this.fromName}" <${this.fromEmail}>`,
+          to: payload.to,
+          subject: payload.subject,
+          text: payload.text,
+          html: payload.html,
+        });
+        this.logger.log(
+          `[SMTP EMAIL SENT] messageId=${info.messageId} to=${payload.to} subject="${payload.subject}"`,
+        );
+        return { messageId: info.messageId, mode: 'smtp' };
+      } catch (err: any) {
+        lastProviderError = err instanceof Error ? err : new Error(String(err?.message || err));
+        this.logger.warn(`[SMTP FAILED] ${err?.message}`);
+      }
+    }
+
+    if (lastProviderError) {
+      throw lastProviderError;
+    }
+
+    // 4. Fallback Local Development Transport (Safe In-Memory Capture when no external provider configured)
     try {
       const info = await this.fallbackTransporter.sendMail({
         from: `"${this.fromName}" <${this.fromEmail}>`,
@@ -267,15 +324,18 @@ export class MailService {
     const resetUrl = `${this.frontendUrl}/login?mode=reset&code=${encodeURIComponent(resetCode)}&email=${encodeURIComponent(to)}`;
     const subject = 'ServiceOps — Password Reset Verification Code';
     const text = `Hello ${recipientName},\n\nA password reset was requested for your account (${to}).\n\nYour 6-digit verification code is:\n\n${resetCode}\n\nEnter this code on the password reset screen or click the link below:\n${resetUrl}\n\nThis verification code will expire in 30 minutes. If you did not request this, please disregard this email.`;
+    const safeName = this.escapeHtml(recipientName);
+    const safeTo = this.escapeHtml(to);
+    const safeCode = this.escapeHtml(resetCode);
 
     const html = this.wrapEmailHtml(
       'Password Reset Verification Code',
-      `<p>Hello <strong>${recipientName}</strong>,</p>
-       <p>We received a request to reset the password for your ServiceOps account (<code>${to}</code>).</p>
+      `<p>Hello <strong>${safeName}</strong>,</p>
+       <p>We received a request to reset the password for your ServiceOps account (<code>${safeTo}</code>).</p>
        <p>Use the 6-digit verification code below to set a new password:</p>
        <div style="background: #fbf9f4; border: 2px dashed #8e3f1e; border-radius: 10px; padding: 20px 24px; text-align: center; margin: 24px 0;">
          <span style="font-size: 12px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: #6f685e; display: block; margin-bottom: 8px;">6-Digit Verification Code</span>
-         <span style="font-family: 'Courier New', Courier, monospace; font-size: 36px; font-weight: 700; letter-spacing: 8px; color: #8e3f1e;">${resetCode}</span>
+         <span style="font-family: 'Courier New', Courier, monospace; font-size: 36px; font-weight: 700; letter-spacing: 8px; color: #8e3f1e;">${safeCode}</span>
        </div>
        <p>This verification code is valid for <strong>30 minutes</strong>.</p>
        <p style="font-size: 13px; color: #6f685e;">If you did not request a password reset, no action is required and your account remains secure.</p>`,
@@ -291,10 +351,11 @@ export class MailService {
   async sendRegistrationPendingEmail(to: string, recipientName: string) {
     const subject = 'ServiceOps — Employee Account Registration Received';
     const text = `Hello ${recipientName},\n\nThank you for registering your employee account at ServiceOps (${to}).\n\nYour registration has been submitted and is currently pending System Administrator review and approval.\n\nYou will receive a follow-up email once an administrator approves your account, after which you will be able to log in.\n\n— ServiceOps IT Desk`;
+    const safeName = this.escapeHtml(recipientName);
 
     const html = this.wrapEmailHtml(
       'Registration Received (Pending Approval)',
-      `<p>Hello <strong>${recipientName}</strong>,</p>
+      `<p>Hello <strong>${safeName}</strong>,</p>
        <p>Thank you for creating an employee account on the <strong>ServiceOps</strong> IT Management Platform.</p>
        <div style="background: #f8efd8; border-left: 4px solid #8a5a10; padding: 14px 18px; border-radius: 4px; margin: 18px 0;">
          <strong style="color: #8a5a10; display: block; margin-bottom: 4px;">Approval Required</strong>
@@ -317,14 +378,17 @@ export class MailService {
     const approvalUrl = `${this.frontendUrl}/dashboard`;
     const subject = `[Action Required] New Account Registration Pending Approval — ${employee.firstName} ${employee.lastName}`;
     const text = `Administrator Alert,\n\nA new employee account has registered and is pending your approval:\n\nName: ${employee.firstName} ${employee.lastName}\nEmail: ${employee.email}\nDepartment: ${employee.department || 'Not specified'}\n\nPlease review and approve the user in the Accounts and Roles view:\n${approvalUrl}`;
+    const safeFullName = this.escapeHtml(`${employee.firstName} ${employee.lastName}`);
+    const safeEmail = this.escapeHtml(employee.email);
+    const safeDept = this.escapeHtml(employee.department || 'General Operations');
 
     const html = this.wrapEmailHtml(
       'New Account Pending Approval',
       `<p>A new employee account has registered and is awaiting administrator approval before login access is granted:</p>
        <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px;">
-         <tr><td style="padding: 6px 0; color: #6f685e; width: 120px;">Name:</td><td><strong>${employee.firstName} ${employee.lastName}</strong></td></tr>
-         <tr><td style="padding: 6px 0; color: #6f685e;">Email:</td><td><code>${employee.email}</code></td></tr>
-         <tr><td style="padding: 6px 0; color: #6f685e;">Department:</td><td>${employee.department || 'General Operations'}</td></tr>
+         <tr><td style="padding: 6px 0; color: #6f685e; width: 120px;">Name:</td><td><strong>${safeFullName}</strong></td></tr>
+         <tr><td style="padding: 6px 0; color: #6f685e;">Email:</td><td><code>${safeEmail}</code></td></tr>
+         <tr><td style="padding: 6px 0; color: #6f685e;">Department:</td><td>${safeDept}</td></tr>
          <tr><td style="padding: 6px 0; color: #6f685e;">Role:</td><td><span style="background: #e5f0ea; color: #1f5c40; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600;">EMPLOYEE</span></td></tr>
        </table>
        <p>You can approve or reject this request in the <strong>Accounts and Roles</strong> desk.</p>`,
@@ -333,7 +397,9 @@ export class MailService {
 
     // Send to each admin
     for (const adminEmail of adminEmails) {
-      await this.sendEmail({ to: adminEmail, subject, text, html });
+      await this.sendEmail({ to: adminEmail, subject, text, html }).catch((err) => {
+        this.logger.warn(`Failed admin registration alert to ${adminEmail}: ${err?.message}`);
+      });
     }
   }
 
@@ -344,15 +410,17 @@ export class MailService {
     const loginUrl = `${this.frontendUrl}/login`;
     const subject = 'ServiceOps — Your Account Has Been Approved!';
     const text = `Hello ${recipientName},\n\nGreat news! Your ServiceOps employee account (${to}) has been approved by a System Administrator.\n\nYou can now sign in using your corporate email and password:\n${loginUrl}\n\n— ServiceOps IT Desk`;
+    const safeName = this.escapeHtml(recipientName);
+    const safeTo = this.escapeHtml(to);
 
     const html = this.wrapEmailHtml(
       'Your Account Has Been Approved!',
-      `<p>Hello <strong>${recipientName}</strong>,</p>
+      `<p>Hello <strong>${safeName}</strong>,</p>
        <div style="background: #e5f0ea; border-left: 4px solid #1f5c40; padding: 14px 18px; border-radius: 4px; margin: 18px 0;">
          <strong style="color: #1f5c40; display: block; margin-bottom: 4px;">Access Activated</strong>
          <span style="font-size: 13.5px; color: #4a453e;">A System Administrator has reviewed and approved your employee account. You now have full access to the IT Service Desk.</span>
        </div>
-       <p>You can sign in immediately using your email (<code>${to}</code>) and the password you selected during registration.</p>`,
+       <p>You can sign in immediately using your email (<code>${safeTo}</code>) and the password you selected during registration.</p>`,
       { text: 'Sign In to ServiceOps', url: loginUrl },
     );
 
@@ -372,11 +440,14 @@ export class MailService {
     const fullUrl = linkUrl ? `${this.frontendUrl}${linkUrl.startsWith('/') ? '' : '/'}${linkUrl}` : `${this.frontendUrl}/dashboard`;
     const subject = `[ServiceOps] ${title}`;
     const text = `Hello ${recipientName},\n\n${title}\n\n${message}\n\nView details: ${fullUrl}\n\n— ServiceOps Enterprise ITSM`;
+    const safeTitle = this.escapeHtml(title);
+    const safeName = this.escapeHtml(recipientName);
+    const safeMessage = this.escapeHtml(message);
 
     const html = this.wrapEmailHtml(
-      title,
-      `<p>Hello <strong>${recipientName}</strong>,</p>
-       <p>${message}</p>`,
+      safeTitle,
+      `<p>Hello <strong>${safeName}</strong>,</p>
+       <p>${safeMessage}</p>`,
       { text: 'View in Service Desk', url: fullUrl },
     );
 

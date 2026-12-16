@@ -13,6 +13,11 @@ export class ResetPasswordDto {
   @IsNotEmpty({ message: 'Reset code is required' })
   token: string;
 
+  @ApiProperty({ example: 'employee@serviceops.local', required: false })
+  @IsOptional()
+  @IsEmail({}, { message: 'Please provide a valid work email address' })
+  email?: string;
+
   @ApiProperty({ example: 'NewSecurePass@123' })
   @IsString()
   @IsNotEmpty()

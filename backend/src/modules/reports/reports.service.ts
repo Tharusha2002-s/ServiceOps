@@ -34,6 +34,23 @@ export class ReportsService {
       : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
   }
 
+  private isTicketBreached(t: any, now: Date): boolean {
+    if (!t.slaSnapshot || t.status === TicketStatus.CANCELLED) return false;
+    if (t.slaSnapshot.status === SlaStatus.BREACHED) return true;
+    if (
+      t.status === TicketStatus.RESOLVED ||
+      t.status === TicketStatus.CLOSED ||
+      t.status === TicketStatus.PENDING_CUSTOMER ||
+      t.slaSnapshot.status === SlaStatus.PAUSED
+    ) {
+      return t.slaSnapshot.isResolutionMet === false || t.slaSnapshot.isResponseMet === false;
+    }
+    return (
+      t.slaSnapshot.resolutionDueAt < now ||
+      (!t.firstResponseAt && t.slaSnapshot.responseDueAt < now)
+    );
+  }
+
   private sanitizeCsvCell(value: unknown): string {
     let str = value == null ? '' : String(value);
     if (/^[=+\-@\t\r]/.test(str)) {
@@ -113,14 +130,9 @@ export class ReportsService {
         ? Math.round(responseMinutesList.reduce((a, b) => a + b, 0) / responseMinutesList.length)
         : 0;
 
-    const snapshots = tickets.filter((t) => t.slaSnapshot);
-    const breachedCount = snapshots.filter(
-      (t) =>
-        t.slaSnapshot!.status === SlaStatus.BREACHED ||
-        (t.status !== TicketStatus.RESOLVED &&
-          t.status !== TicketStatus.CLOSED &&
-          t.slaSnapshot!.resolutionDueAt < new Date()),
-    ).length;
+    const now = new Date();
+    const snapshots = tickets.filter((t) => t.slaSnapshot && t.status !== TicketStatus.CANCELLED);
+    const breachedCount = snapshots.filter((t) => this.isTicketBreached(t, now)).length;
     const responseMetCount = snapshots.filter((t) => t.slaSnapshot!.isResponseMet !== false).length;
     const slaCompliancePct =
       snapshots.length > 0
@@ -132,14 +144,7 @@ export class ReportsService {
       const catRespMins = catTickets
         .filter((t) => t.firstResponseAt)
         .map((t) => Math.max(1, Math.round((t.firstResponseAt!.getTime() - t.createdAt.getTime()) / 60000)));
-      const catBreaches = catTickets.filter(
-        (t) =>
-          t.slaSnapshot?.status === SlaStatus.BREACHED ||
-          (t.slaSnapshot &&
-            t.status !== TicketStatus.RESOLVED &&
-            t.status !== TicketStatus.CLOSED &&
-            t.slaSnapshot.resolutionDueAt < new Date()),
-      ).length;
+      const catBreaches = catTickets.filter((t) => this.isTicketBreached(t, now)).length;
 
       return {
         categoryId: cat.id,
@@ -164,8 +169,8 @@ export class ReportsService {
         .map((t) => Math.max(1, Math.round((t.firstResponseAt!.getTime() - t.createdAt.getTime()) / 60000)));
       const avgResp =
         respMins.length > 0 ? Math.round(respMins.reduce((a, b) => a + b, 0) / respMins.length) : null;
-      const withSla = handled.filter((t) => t.slaSnapshot);
-      const nonBreached = withSla.filter((t) => t.slaSnapshot!.status !== SlaStatus.BREACHED).length;
+      const withSla = handled.filter((t) => t.slaSnapshot && t.status !== TicketStatus.CANCELLED);
+      const nonBreached = withSla.filter((t) => !this.isTicketBreached(t, now)).length;
       const slaMetPct =
         withSla.length > 0 ? parseFloat(((nonBreached / withSla.length) * 100).toFixed(1)) : 100;
 
@@ -204,7 +209,9 @@ export class ReportsService {
   async getTrends(range: ReportRange = '7d') {
     const days = range === '30d' || range === 'month' ? 14 : range === 'quarter' ? 21 : 10;
     const now = new Date();
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1));
+    const start = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - (days - 1)),
+    );
 
     const tickets = await this.prisma.ticket.findMany({
       where: {
@@ -217,7 +224,11 @@ export class ReportsService {
     for (let i = 0; i < days; i++) {
       const d = new Date(start.getTime() + i * 24 * 60 * 60 * 1000);
       const isoDay = d.toISOString().slice(0, 10);
-      const label = d.toLocaleDateString('en-US', { day: '2-digit', month: 'short' });
+      const label = d.toLocaleDateString('en-US', {
+        day: '2-digit',
+        month: 'short',
+        timeZone: 'UTC',
+      });
       const opened = tickets.filter((t) => t.createdAt.toISOString().slice(0, 10) === isoDay).length;
       const resolved = tickets.filter(
         (t) => t.resolvedAt && t.resolvedAt.toISOString().slice(0, 10) === isoDay,

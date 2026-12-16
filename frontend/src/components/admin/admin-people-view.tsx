@@ -31,7 +31,7 @@ export function AdminPeopleView({
   const [inviteLast, setInviteLast] = useState('');
   const [inviteDept, setInviteDept] = useState('');
   const [inviteTitle, setInviteTitle] = useState('');
-  const [invitePassword, setInvitePassword] = useState('Password@123');
+  const [invitePassword, setInvitePassword] = useState('');
   const [inviteRole, setInviteRole] = useState<RoleName>(RoleName.IT_SUPPORT_AGENT);
   const [saving, setSaving] = useState(false);
 
@@ -69,6 +69,7 @@ export function AdminPeopleView({
       setInviteLast('');
       setInviteDept('');
       setInviteTitle('');
+      setInvitePassword('');
       await onRefreshUsers();
     } catch (err: any) {
       alert(err?.response?.data?.message || 'Failed to provision user account');

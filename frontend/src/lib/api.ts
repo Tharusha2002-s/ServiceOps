@@ -63,11 +63,12 @@ api.interceptors.response.use(
   async (error: AxiosError) => {
     const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
 
-    // Ignore 401s from login or refresh requests themselves to prevent loops
+    // Ignore 401s from login, refresh, or logout requests themselves to prevent loops
     if (
       !originalRequest ||
       originalRequest.url?.includes('/auth/login') ||
-      originalRequest.url?.includes('/auth/refresh')
+      originalRequest.url?.includes('/auth/refresh') ||
+      originalRequest.url?.includes('/auth/logout')
     ) {
       return Promise.reject(error);
     }
@@ -97,6 +98,9 @@ api.interceptors.response.use(
         );
 
         const newAccessToken = response.data?.data?.accessToken;
+        if (!newAccessToken) {
+          throw new Error('Refresh response did not return an access token');
+        }
         setAccessToken(newAccessToken);
 
         // Notify and retry all waiting requests

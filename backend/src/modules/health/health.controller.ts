@@ -1,4 +1,5 @@
-import { Controller, Get, HttpStatus } from '@nestjs/common';
+import { Controller, Get, HttpStatus, Res, ServiceUnavailableException } from '@nestjs/common';
+import { Response } from 'express';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { Public } from '@/common/decorators/public.decorator';
 import { PrismaService } from '@/database/prisma.service';
@@ -11,7 +12,7 @@ export class HealthController {
   @Get()
   @Public()
   @ApiOperation({ summary: 'System Health Check & Component Status' })
-  async getHealth() {
+  async getHealth(@Res({ passthrough: true }) res: Response) {
     let dbStatus = 'healthy';
     let dbLatencyMs = 0;
 
@@ -19,9 +20,10 @@ export class HealthController {
     try {
       await this.prisma.$queryRaw`SELECT 1`;
       dbLatencyMs = Date.now() - start;
-    } catch (err) {
+    } catch {
       dbStatus = 'degraded';
       dbLatencyMs = Date.now() - start;
+      res.status(HttpStatus.SERVICE_UNAVAILABLE);
     }
 
     return {
@@ -43,20 +45,23 @@ export class HealthController {
 
   @Get('liveness')
   @Public()
-  @ApiOperation({ summary: 'Kubernetes / Container Liveness Probe' })
+  @ApiOperation({ summary: 'Container / ALB Liveness Probe' })
   getLiveness() {
     return { status: 'OK', timestamp: new Date().toISOString() };
   }
 
   @Get('readiness')
   @Public()
-  @ApiOperation({ summary: 'Kubernetes / Container Readiness Probe' })
+  @ApiOperation({ summary: 'Container / ALB Readiness Probe' })
   async getReadiness() {
     try {
       await this.prisma.$queryRaw`SELECT 1`;
       return { status: 'READY', timestamp: new Date().toISOString() };
-    } catch (err) {
-      return { status: 'NOT_READY', error: 'Database connection failed' };
+    } catch {
+      throw new ServiceUnavailableException({
+        status: 'NOT_READY',
+        error: 'Database connection failed',
+      });
     }
   }
 }

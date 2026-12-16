@@ -73,6 +73,14 @@ async function ensureAdminAccount(
 }
 
 async function main() {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('The development seed is disabled in production. Use the administrator bootstrap instead.');
+  }
+  const adminEmail = process.env.ADMIN_EMAIL?.toLowerCase().trim();
+  const adminPassword = process.env.ADMIN_PASSWORD;
+  if (!adminEmail || !adminPassword) {
+    throw new Error('Set ADMIN_EMAIL and ADMIN_PASSWORD before running the development seed.');
+  }
   const forceReset = process.env.SEED_FORCE_RESET === 'true';
   console.log('--- [ServiceOps Bootstrap Seed] Starting Idempotent System Initialization ---');
 
@@ -95,10 +103,10 @@ async function main() {
     await prisma.passwordResetToken.deleteMany();
 
     await prisma.userRole.deleteMany({
-      where: { user: { email: { not: 'admin@serviceops.local' } } },
+      where: { user: { email: { not: adminEmail } } },
     });
     await prisma.user.deleteMany({
-      where: { email: { not: 'admin@serviceops.local' } },
+      where: { email: { not: adminEmail } },
     });
   }
 
@@ -152,18 +160,10 @@ async function main() {
   });
 
   if (adminUsersCount === 0 || forceReset) {
-    await ensureAdminAccount('admin@serviceops.local', 'Password@123', adminRoleId, forceReset);
-    await ensureAdminAccount('admin@serviceops.com', 'Admin@123', adminRoleId, forceReset);
+    await ensureAdminAccount(adminEmail, adminPassword, adminRoleId, forceReset);
   } else {
-    // Ensure existing default admin accounts keep their role binding without overwriting passwords
-    const existingLocal = await prisma.user.findUnique({ where: { email: 'admin@serviceops.local' } });
-    if (existingLocal) {
-      await ensureAdminAccount('admin@serviceops.local', 'Password@123', adminRoleId, false);
-    }
-    const existingCom = await prisma.user.findUnique({ where: { email: 'admin@serviceops.com' } });
-    if (existingCom) {
-      await ensureAdminAccount('admin@serviceops.com', 'Admin@123', adminRoleId, false);
-    }
+    const existingAdmin = await prisma.user.findUnique({ where: { email: adminEmail } });
+    if (existingAdmin) await ensureAdminAccount(adminEmail, adminPassword, adminRoleId, false);
   }
 
   // 5. Ensure Core Categories (Hardware, Access, Software, Network, Workplace, Security)
@@ -237,12 +237,17 @@ async function main() {
   }
   console.log('SLA Policies verified: 4 priority policy tiers (P1-P4)');
 
-  // 7. Ensure Default Platform Settings (non-destructive)
+  // 7. Ensure Default Platform Settings (non-destructive, aligned with SettingsService keys)
   const defaultSettings = [
-    { key: 'organization_name', category: 'general', value: 'Northwind Internal IT' },
+    { key: 'orgName', category: 'general', value: 'Northwind Internal IT' },
     { key: 'timezone', category: 'general', value: 'Asia/Colombo' },
-    { key: 'business_hours', category: 'general', value: 'Mon-Fri 08:00-18:00' },
-    { key: 'ticket_retention_months', category: 'policy', value: '24' },
+    { key: 'retentionPolicy', category: 'general', value: 'Keep active for 24 months, then archive to cold storage' },
+    { key: 'minPasswordLength', category: 'security', value: '8' },
+    { key: 'maxFailedLogins', category: 'security', value: '5' },
+    { key: 'refreshRotation', category: 'security', value: 'Enabled (Detect reuse and revoke session)' },
+    { key: 'smtpHost', category: 'email', value: 'smtp.serviceops.local' },
+    { key: 'smtpFrom', category: 'email', value: 'no-reply@serviceops.local' },
+    { key: 'smtpEncryption', category: 'email', value: 'STARTTLS (Port 587)' },
   ];
 
   for (const s of defaultSettings) {

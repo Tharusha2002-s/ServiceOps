@@ -28,7 +28,15 @@ const STAFF_ROLES: RoleName[] = [
 
 @WebSocketGateway({
   cors: {
-    origin: true,
+    origin: (origin, callback) => {
+      const raw = process.env.CORS_ORIGIN || '*';
+      const allowed = raw.split(',').map((o) => o.trim()).filter(Boolean);
+      if (allowed.includes('*') || !origin || allowed.includes(origin)) {
+        callback(null, true);
+      } else {
+        callback(new Error(`WebSocket CORS denied: ${origin}`), false);
+      }
+    },
     credentials: true,
   },
 })

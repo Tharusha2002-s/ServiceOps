@@ -10,6 +10,7 @@ import {
   IncidentSeverity,
   NotificationType,
   RoleName,
+  UserStatus,
 } from '@prisma/client';
 
 @Injectable()
@@ -117,38 +118,58 @@ export class IncidentsService {
    * Declares a new Major Incident
    */
   async create(dto: CreateIncidentDto, reporterId: string) {
-    const existingIncidents = await this.prisma.incident.findMany({
-      select: { incidentNumber: true },
-    });
-    const maxNum = existingIncidents.reduce((max, inc) => {
-      const parsed = parseInt(inc.incidentNumber.replace('INC-', ''), 10);
-      return Number.isFinite(parsed) && parsed > max ? parsed : max;
-    }, 207);
-    const incidentNumber = `INC-${maxNum + 1}`;
+    if (dto.commanderId) {
+      const commander = await this.prisma.user.findUnique({ where: { id: dto.commanderId } });
+      if (!commander) {
+        throw new NotFoundException(`Commander user '${dto.commanderId}' not found`);
+      }
+      if (commander.status !== UserStatus.ACTIVE) {
+        throw new BadRequestException('Selected incident commander is not active');
+      }
+    }
 
-    const incident = await this.prisma.incident.create({
-      data: {
-        incidentNumber,
-        title: dto.title,
-        description: dto.description,
-        severity: dto.severity,
-        status: IncidentStatus.INVESTIGATING,
-        impactScope: dto.impactScope || 'Organization-wide',
-        reporterId,
-        commanderId: dto.commanderId || reporterId,
-        updates: {
-          create: {
-            authorId: reporterId,
-            message: `Declared incident ${incidentNumber}: ${dto.title}. Initial investigation initiated.`,
+    let incident: any = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const rows = await this.prisma.$queryRaw<Array<{ max_num: number | null }>>`
+        SELECT MAX(CAST(SUBSTRING(incident_number FROM 5) AS INTEGER)) AS max_num
+        FROM incidents
+        WHERE incident_number ~ '^INC-[0-9]+$'
+      `;
+      const baseMax = rows?.[0]?.max_num && rows[0].max_num >= 207 ? Number(rows[0].max_num) : 207;
+      const incidentNumber = `INC-${baseMax + 1 + attempt}`;
+
+      try {
+        incident = await this.prisma.incident.create({
+          data: {
+            incidentNumber,
+            title: dto.title,
+            description: dto.description,
+            severity: dto.severity,
+            status: IncidentStatus.INVESTIGATING,
+            impactScope: dto.impactScope || 'Organization-wide',
+            reporterId,
+            commanderId: dto.commanderId || reporterId,
+            updates: {
+              create: {
+                authorId: reporterId,
+                message: `Declared incident ${incidentNumber}: ${dto.title}. Initial investigation initiated.`,
+              },
+            },
           },
-        },
-      },
-      include: {
-        reporter: { select: { firstName: true, lastName: true, email: true } },
-        commander: { select: { firstName: true, lastName: true } },
-        updates: true,
-      },
-    });
+          include: {
+            reporter: { select: { firstName: true, lastName: true, email: true } },
+            commander: { select: { firstName: true, lastName: true } },
+            updates: true,
+          },
+        });
+        break;
+      } catch (err: any) {
+        if (err?.code === 'P2002' && attempt < 4) {
+          continue;
+        }
+        throw err;
+      }
+    }
 
     void this.notificationsService.notifyRoles(
       [RoleName.IT_SUPPORT_AGENT, RoleName.IT_MANAGER, RoleName.SYSTEM_ADMINISTRATOR],
@@ -205,7 +226,13 @@ export class IncidentsService {
     }
     if (dto.commanderId && dto.commanderId !== incident.commanderId) {
       const newCommander = await this.prisma.user.findUnique({ where: { id: dto.commanderId } });
-      const commanderName = newCommander ? `${newCommander.firstName} ${newCommander.lastName}` : dto.commanderId;
+      if (!newCommander) {
+        throw new NotFoundException(`Commander user '${dto.commanderId}' not found`);
+      }
+      if (newCommander.status !== UserStatus.ACTIVE) {
+        throw new BadRequestException('Selected incident commander is not active');
+      }
+      const commanderName = `${newCommander.firstName} ${newCommander.lastName}`;
       updateMessage = `Incident Commander transferred to ${commanderName}`;
     }
 

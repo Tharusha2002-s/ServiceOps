@@ -47,12 +47,12 @@ export class CreateAssetDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsUUID()
-  assignedToId?: string;
+  assignedToId?: string | null;
 
   @ApiPropertyOptional({ example: '2027-08-31T00:00:00.000Z' })
   @IsOptional()
   @IsDateString()
-  warrantyUntil?: string;
+  warrantyUntil?: string | null;
 
   @ApiPropertyOptional()
   @IsOptional()

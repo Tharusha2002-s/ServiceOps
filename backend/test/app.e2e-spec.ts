@@ -10,6 +10,7 @@ describe('ServiceOps Enterprise ITSM API (Supertest E2E + OWASP Security)', () =
   let app: INestApplication;
   let empToken: string;
   let adminToken: string;
+  const createdTicketIds: string[] = [];
 
   beforeAll(async () => {
     process.env.REDIS_ENABLED = 'false';
@@ -51,9 +52,13 @@ describe('ServiceOps Enterprise ITSM API (Supertest E2E + OWASP Security)', () =
       .send({ email: testEmpEmail, password: 'Password@123' })
       .expect(401);
 
+    const adminEmail = process.env.ADMIN_EMAIL;
+    const adminPassword = process.env.ADMIN_PASSWORD;
+    if (!adminEmail || !adminPassword) throw new Error('CI administrator fixture variables are required');
+
     const adminLogin = await request(app.getHttpServer())
       .post('/api/v1/auth/login')
-      .send({ email: 'admin@serviceops.local', password: 'Password@123' })
+      .send({ email: adminEmail, password: adminPassword })
       .expect(200);
     adminToken = adminLogin.body.data.accessToken;
 
@@ -73,17 +78,26 @@ describe('ServiceOps Enterprise ITSM API (Supertest E2E + OWASP Security)', () =
   afterAll(async () => {
     try {
       const prisma = app.get(PrismaService);
-      await prisma.user.deleteMany({ where: { email: { not: 'admin@serviceops.local' } } });
+      if (createdTicketIds.length > 0) {
+        await prisma.ticket.deleteMany({ where: { id: { in: createdTicketIds } } });
+      }
+      await prisma.user.deleteMany({ where: { email: { not: process.env.ADMIN_EMAIL } } });
     } catch {}
     await app.close();
   });
 
-  it('GET /api/v1/health & /metrics expose live DB readiness, Prometheus telemetry & Helmet headers', async () => {
+  it('GET /api/v1/health, /liveness, /readiness & /metrics expose live DB readiness, Prometheus telemetry & Helmet headers', async () => {
     const res = await request(app.getHttpServer()).get('/api/v1/health').expect(200);
     expect(res.body.status).toBe('UP');
     expect(res.body.components?.database?.status).toBe('healthy');
     expect(res.headers['x-content-type-options']).toBe('nosniff');
     expect(res.headers['x-powered-by']).toBeUndefined();
+
+    const liveRes = await request(app.getHttpServer()).get('/api/v1/health/liveness').expect(200);
+    expect(liveRes.body.status).toBe('OK');
+
+    const readyRes = await request(app.getHttpServer()).get('/api/v1/health/readiness').expect(200);
+    expect(readyRes.body.status).toBe('READY');
 
     const metricsRes = await request(app.getHttpServer()).get('/metrics').expect(200);
     expect(metricsRes.text).toContain('serviceops_up 1');
@@ -142,5 +156,65 @@ describe('ServiceOps Enterprise ITSM API (Supertest E2E + OWASP Security)', () =
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
     expect(auditVerify.body.data.intact).toBe(true);
+  });
+
+  it('executes full ticket lifecycle, PENDING_CUSTOMER SLA pause/auto-resume, and public logout', async () => {
+    const createRes = await request(app.getHttpServer())
+      .post('/api/v1/tickets')
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({
+        title: 'E2E Laptop Dock Verification',
+        description: 'Testing full end-to-end SLA pause and automatic resume upon requester reply.',
+        categoryCode: 'HW',
+        urgency: 'HIGH',
+        impact: 'USER',
+      })
+      .expect(201);
+
+    const ticket = createRes.body.data;
+    createdTicketIds.push(ticket.id);
+    expect(ticket.ticketNumber).toMatch(/^TKT-\d+$/);
+
+    // Staff marks PENDING_CUSTOMER -> SLA pauses
+    await request(app.getHttpServer())
+      .patch(`/api/v1/tickets/${ticket.id}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'PENDING_CUSTOMER' })
+      .expect(200);
+
+    // Requester posts PUBLIC comment -> SLA resumes automatically and transitions to IN_PROGRESS
+    await request(app.getHttpServer())
+      .post(`/api/v1/tickets/${ticket.id}/comments`)
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ content: 'Provided serial number details as requested.' })
+      .expect(201);
+
+    const afterReply = await request(app.getHttpServer())
+      .get(`/api/v1/tickets/${ticket.id}`)
+      .set('Authorization', `Bearer ${empToken}`)
+      .expect(200);
+    expect(afterReply.body.data.status).toBe('IN_PROGRESS');
+
+    // Staff resolves -> requester confirms CLOSED -> terminal immutability enforced
+    await request(app.getHttpServer())
+      .patch(`/api/v1/tickets/${ticket.id}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'RESOLVED', resolutionSummary: 'Firmware updated and verified.' })
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .patch(`/api/v1/tickets/${ticket.id}/status`)
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ status: 'CLOSED' })
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/tickets/${ticket.id}/comments`)
+      .set('Authorization', `Bearer ${empToken}`)
+      .send({ content: 'Should fail on closed ticket' })
+      .expect(400);
+
+    // Public logout works even without Authorization Bearer header
+    await request(app.getHttpServer()).post('/api/v1/auth/logout').send({}).expect(200);
   });
 });

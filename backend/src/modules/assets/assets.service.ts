@@ -57,6 +57,13 @@ export class AssetsService {
       throw new ConflictException(`Asset tag '${tag}' already exists`);
     }
 
+    if (dto.assignedToId) {
+      const holder = await this.prisma.user.findUnique({ where: { id: dto.assignedToId } });
+      if (!holder) {
+        throw new NotFoundException(`Assigned holder '${dto.assignedToId}' not found`);
+      }
+    }
+
     const created = await this.prisma.asset.create({
       data: {
         assetTag: tag,
@@ -91,6 +98,13 @@ export class AssetsService {
   async update(id: string, dto: UpdateAssetDto, actor: any) {
     const existing = await this.prisma.asset.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException(`Asset '${id}' not found`);
+
+    if (dto.assignedToId) {
+      const holder = await this.prisma.user.findUnique({ where: { id: dto.assignedToId } });
+      if (!holder) {
+        throw new NotFoundException(`Assigned holder '${dto.assignedToId}' not found`);
+      }
+    }
 
     const updated = await this.prisma.asset.update({
       where: { id },

@@ -231,7 +231,15 @@ export default function DashboardPage() {
     fetchNotifications();
     api
       .get('/tickets/categories')
-      .then((res) => setCategories(res.data?.data || []))
+      .then((res) => {
+        const cats = res.data?.data || [];
+        setCategories(cats);
+        if (cats.length > 0) {
+          setFormCategory((prev) =>
+            cats.some((c: any) => c.code === prev) ? prev : cats[0].code,
+          );
+        }
+      })
       .catch(() => {});
     api.get('/assets/my').then((res) => setMyAssets(res.data?.data || [])).catch(() => {});
 
@@ -279,9 +287,12 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!accessToken) return;
 
+    const envWsUrl = process.env.NEXT_PUBLIC_WS_URL?.trim();
     const wsUrl =
-      process.env.NEXT_PUBLIC_WS_URL ||
-      (typeof window !== 'undefined' && window.location.port === '3000'
+      envWsUrl ||
+      (typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
+      window.location.port === '3000'
         ? `${window.location.protocol}//${window.location.hostname}:4000`
         : undefined);
 
@@ -473,6 +484,7 @@ export default function DashboardPage() {
     setSelectedTicketNumber(tktNum);
     setTicketPane('talk');
     setShowResolveBox(false);
+    setResolutionNote('Issue verified and resolved.');
     setActiveTab('ticket');
     setMobileNavOpen(false);
   };
@@ -521,8 +533,17 @@ export default function DashboardPage() {
     return <span className="pill low">Low</span>;
   };
 
+  const getGreeting = () => {
+    const hr = new Date().getHours();
+    if (hr < 12) return 'Good morning';
+    if (hr < 17) return 'Good afternoon';
+    return 'Good evening';
+  };
+
   const getStatusPill = (status: string) => {
     switch (status) {
+      case 'ASSIGNED':
+        return <span className="pill progress">Assigned</span>;
       case 'IN_PROGRESS':
         return <span className="pill progress">In progress</span>;
       case 'PENDING_CUSTOMER':
@@ -531,6 +552,8 @@ export default function DashboardPage() {
         return <span className="pill resolved">Resolved</span>;
       case 'CLOSED':
         return <span className="pill closed">Closed</span>;
+      case 'CANCELLED':
+        return <span className="pill closed">Cancelled</span>;
       case 'NEW':
       default:
         return <span className="pill open">New / Open</span>;
@@ -538,8 +561,14 @@ export default function DashboardPage() {
   };
 
   const getTicketSlaPill = (t: any) => {
+    if (t?.status === 'CANCELLED') {
+      return <span className="pill closed">Cancelled</span>;
+    }
     if (t?.status === 'RESOLVED' || t?.status === 'CLOSED') {
-      const isMet = t?.slaSnapshot?.isResolutionMet ?? true;
+      const isMet =
+        t?.slaSnapshot?.status !== 'BREACHED' &&
+        (t?.slaSnapshot?.isResolutionMet ?? true) &&
+        (t?.slaSnapshot?.isResponseMet ?? true);
       return isMet ? (
         <span className="pill ok" style={{ display: 'inline-flex', alignItems: 'center' }}>
           <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Met
@@ -574,8 +603,13 @@ export default function DashboardPage() {
   };
 
   const getSlaTrackClass = (t: any) => {
+    if (t?.status === 'CANCELLED') return '';
     if (t?.status === 'RESOLVED' || t?.status === 'CLOSED') {
-      return t?.slaSnapshot?.isResolutionMet ? '' : 'breach';
+      const isMet =
+        t?.slaSnapshot?.status !== 'BREACHED' &&
+        (t?.slaSnapshot?.isResolutionMet ?? true) &&
+        (t?.slaSnapshot?.isResponseMet ?? true);
+      return isMet ? '' : 'breach';
     }
     if (!t?.resolutionDueAt) return '';
     const now = new Date().getTime();
@@ -1043,7 +1077,7 @@ export default function DashboardPage() {
                     <div>
                       <div className="kicker">Self-Service Portal · IT Service Desk</div>
                       <h1 className="page-title" style={{ fontSize: 32 }}>
-                        Good afternoon, {user?.firstName}.
+                        {getGreeting()}, {user?.firstName}.
                       </h1>
                       <p className="page-sub">
                         How can IT support help you today? Search knowledge guides or submit a
@@ -1529,7 +1563,7 @@ export default function DashboardPage() {
                         id="subject"
                         required
                         minLength={5}
-                        maxLength={200}
+                        maxLength={150}
                         value={formSubject}
                         onChange={(e) => setFormSubject(e.target.value)}
                         placeholder="Brief summary of the issue or request"
@@ -1722,7 +1756,28 @@ export default function DashboardPage() {
                         MEDIUM_P3: { label: 'Medium (P3)', resp: '4 hours', res: '24 hours', cal: 'Mon–Fri 08:00–18:00' },
                         LOW_P4: { label: 'Low (P4)', resp: '8 hours', res: '72 hours', cal: 'Mon–Fri 08:00–18:00' },
                       };
-                      const preview = targets[previewPriority];
+                      const formatSlaMins = (mins: number) => {
+                        if (mins < 60) return `${mins} minutes`;
+                        const hrs = Math.floor(mins / 60);
+                        const rem = mins % 60;
+                        return rem > 0 ? `${hrs}h ${rem}m` : `${hrs} ${hrs === 1 ? 'hour' : 'hours'}`;
+                      };
+                      const livePolicy = slaPolicies.find((p) => p.priority === previewPriority);
+                      const preview = livePolicy
+                        ? {
+                            label:
+                              previewPriority === 'CRITICAL_P1'
+                                ? 'Critical (P1)'
+                                : previewPriority === 'HIGH_P2'
+                                  ? 'High (P2)'
+                                  : previewPriority === 'MEDIUM_P3'
+                                    ? 'Medium (P3)'
+                                    : 'Low (P4)',
+                            resp: formatSlaMins(livePolicy.responseTargetMinutes),
+                            res: formatSlaMins(livePolicy.resolutionTargetMinutes),
+                            cal: livePolicy.businessHoursOnly ? 'Mon–Fri 08:00–18:00' : '24x7 Emergency',
+                          }
+                        : targets[previewPriority];
                       return (
                         <div className="card">
                           <h3>SLA that will apply</h3>
@@ -1780,7 +1835,11 @@ export default function DashboardPage() {
                     </div>
 
                     {/* Ticket Lifecycle Stepper */}
-                    {(() => {
+                    {selectedTicket.status === 'CANCELLED' ? (
+                      <div className="note" style={{ marginBottom: 20 }}>
+                        <strong>Request Cancelled:</strong> This service request was cancelled by the requester and is permanently archived.
+                      </div>
+                    ) : (() => {
                       const st = selectedTicket.status;
                       const steps = [
                         { key: 'NEW', label: 'Submitted' },
@@ -1910,7 +1969,7 @@ export default function DashboardPage() {
                             </div>
 
                             {/* Reply / Comment Composer */}
-                            {selectedTicket.status !== 'CLOSED' && (
+                            {selectedTicket.status !== 'CLOSED' && selectedTicket.status !== 'CANCELLED' && (
                               <form className="composer card" onSubmit={handlePostComment} style={{ marginTop: 16 }}>
                                 <label htmlFor="reply">Add to the thread</label>
                                 <textarea
@@ -2043,7 +2102,7 @@ export default function DashboardPage() {
                           </div>
 
                           {/* Quick Status Shift for Support Agents */}
-                          {isStaff && selectedTicket.status !== 'CLOSED' && (
+                          {isStaff && selectedTicket.status !== 'CLOSED' && selectedTicket.status !== 'CANCELLED' && (
                             <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid var(--line)' }}>
                               <label style={{ fontSize: 12, fontWeight: 600 }}>Update Status</label>
                               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
@@ -2108,6 +2167,19 @@ export default function DashboardPage() {
                               )}
                             </div>
                           )}
+                          {/* Requester self-service cancel while request is still NEW */}
+                          {selectedTicket.status === 'NEW' && selectedTicket.requesterId === user?.id && (
+                            <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--line)' }}>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-block"
+                                style={{ fontSize: 12, color: 'var(--rose)' }}
+                                onClick={() => handleUpdateStatus('CANCELLED', 'Cancelled by requester')}
+                              >
+                                Cancel request
+                              </button>
+                            </div>
+                          )}
                         </div>
 
                         {/* Authorized Ticket Attachments Sidebar Card */}
@@ -2116,7 +2188,7 @@ export default function DashboardPage() {
                             <h3 style={{ margin: 0 }}>
                               Attachments ({selectedTicket.attachments?.length || 0})
                             </h3>
-                            {selectedTicket.status !== 'CLOSED' && (
+                            {selectedTicket.status !== 'CLOSED' && selectedTicket.status !== 'CANCELLED' && (
                               <label
                                 className="btn btn-ghost"
                                 style={{ padding: '3px 8px', fontSize: 11, margin: 0, cursor: 'pointer' }}

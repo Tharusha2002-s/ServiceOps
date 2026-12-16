@@ -16,7 +16,7 @@ mkdir -p "${BACKUP_DIR}"
 
 echo "[ServiceOps Backup] Dumping ${DB_NAME} from ${CONTAINER_NAME}..."
 if command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
-  docker exec -t "${CONTAINER_NAME}" pg_dump -U "${DB_USER}" -d "${DB_NAME}" --clean --if-exists | gzip > "${OUT_FILE}"
+  docker exec "${CONTAINER_NAME}" pg_dump -U "${DB_USER}" -d "${DB_NAME}" --clean --if-exists | gzip > "${OUT_FILE}"
 elif [ -n "${DATABASE_URL:-}" ]; then
   pg_dump "${DATABASE_URL}" --clean --if-exists | gzip > "${OUT_FILE}"
 else

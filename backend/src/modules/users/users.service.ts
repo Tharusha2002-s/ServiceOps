@@ -7,6 +7,7 @@ import {
 import { PrismaService } from '@/database/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { MailService } from '../notifications/mail.service';
+import { SettingsService } from '../settings/settings.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import * as argon2 from 'argon2';
 import { RoleName, UserStatus } from '@prisma/client';
@@ -17,6 +18,7 @@ export class UsersService {
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
     private readonly mailService: MailService,
+    private readonly settingsService: SettingsService,
   ) { }
 
   async findAll() {
@@ -67,6 +69,13 @@ export class UsersService {
   }
 
   async create(dto: CreateUserDto, actor?: any) {
+    const { minPasswordLength } = await this.settingsService.getSecurityPolicy();
+    if (dto.password.length < minPasswordLength) {
+      throw new BadRequestException(
+        `Password must be at least ${minPasswordLength} characters long per security policy.`,
+      );
+    }
+
     const existing = await this.prisma.user.findUnique({
       where: { email: dto.email.toLowerCase().trim() },
     });

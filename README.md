@@ -10,7 +10,7 @@
 [![QA Test Coverage](https://img.shields.io/badge/QA%20Tests-124%2F124%20Passed-10b981.svg)](docs/ServiceOps_Software_Requirements_Specification_SRS.md)
 [![Architecture](https://img.shields.io/badge/Architecture-Modular%20Monolith-blue.svg)](docs/ServiceOps_Project_Proposal.md)
 [![Compliance](https://img.shields.io/badge/Compliance-IEEE%20830%20%2F%20ITIL%20v4-6366f1.svg)](docs/ServiceOps_Software_Requirements_Specification_SRS.md)
-[![Cloud](https://img.shields.io/badge/Deployment-Vercel%20%2B%20Render-000000.svg)](DEPLOYMENT.md)
+[![Cloud](https://img.shields.io/badge/Deployment-AWS%20%7C%20Docker-000000.svg)](DEPLOYMENT.md)
 
 </div>
 
@@ -18,7 +18,7 @@
 
 ## 🌟 Overview
 
-**ServiceOps** is an enterprise-grade IT Service Management (ITSM) and Incident Command platform engineered for cloud deployment with **Vercel** (Next.js frontend) and **Render** (NestJS core API + Managed PostgreSQL). Engineered as a high-performance, modern alternative to legacy systems, ServiceOps unifies employee self-service, IT triage queues, SLA breach prevention, Configuration Management (CMDB), Major Incident War Rooms, and a cryptographic tamper-evident audit ledger into a single cohesive platform.
+**ServiceOps** is an enterprise-grade IT Service Management (ITSM) and Incident Command platform with a Next.js frontend and NestJS API. It supports AWS ECS/RDS production deployment and self-managed Docker Compose. ServiceOps unifies employee self-service, IT triage queues, SLA breach prevention, Configuration Management (CMDB), Major Incident War Rooms, and a cryptographic tamper-evident audit ledger.
 
 ---
 
@@ -34,31 +34,15 @@
 
 ---
 
-## ☁️ Production Deployment (Vercel + Render)
+## Production Deployment
 
-ServiceOps splits cleanly across **Vercel** (edge-delivered Next.js UI + same-origin `/api/v1/*` proxy) and **Render** (persistent NestJS API, Socket.IO real-time engine, SLA scheduler, and PostgreSQL 16 database):
-
-### 1. Backend & PostgreSQL on Render
-- Import the repository in Render using **New &rarr; Blueprint** — Render automatically detects [`render.yaml`](render.yaml) at the repository root.
-- Render provisions `serviceops-db` (PostgreSQL 16) and `serviceops-backend` (Node.js 20, `rootDir: backend`), pushes the Prisma schema, runs the idempotent bootstrap seed, and exposes `/api/v1/health/liveness`.
-
-### 2. Frontend on Vercel
-- Import the repository in Vercel with **Root Directory** set to `frontend` (configured by [`frontend/vercel.json`](frontend/vercel.json) and [`frontend/next.config.js`](frontend/next.config.js)).
-- Set `NEXT_PUBLIC_API_URL=/api/v1`, `BACKEND_INTERNAL_URL=https://<your-render-service>.onrender.com`, and `NEXT_PUBLIC_WS_URL=https://<your-render-service>.onrender.com`.
-- See [`DEPLOYMENT.md`](DEPLOYMENT.md) for the complete step-by-step walkthrough.
+Use the [AWS deployment guide](docs/ServiceOps_AWS_Production_Deployment_Guide.md) for ECS, RDS, EFS, and ALB setup, or the [deployment guide](DEPLOYMENT.md) for the Docker Compose path. Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in the deployment secret manager. Startup creates that database administrator using an Argon2id password hash and does not load sample operational records.
 
 ---
 
-## 🔑 Pre-Seeded Bootstrap Accounts
+## Administrator Setup
 
-When launched against a fresh database without existing administrator accounts, `prisma/seed.ts` creates two initial System Administrator accounts alongside roles, permissions, IT categories, and P1–P4 SLA policies:
-
-| Role | Email | Password | Access Scope |
-| :--- | :--- | :--- | :--- |
-| **System Administrator** | `admin@serviceops.com` | `Admin@123` | Full system governance, approvals, audit verification |
-| **System Administrator** | `admin@serviceops.local` | `Password@123` | Alternate local/CLI administrator bootstrap account |
-
-*Additional Managers, Support Agents, and Employees can be provisioned from **User Management** or via self-service registration + admin approval.*
+Production startup does not load sample users, tickets, categories, or SLA policies. Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in the deployment secret store. The backend writes the administrator email and an Argon2id password hash to PostgreSQL. It also initializes the role and permission records needed by authentication. Keep the password in the deployment secret store; it is not included in the image or source code.
 
 ---
 
@@ -75,7 +59,7 @@ cd backend
 cp .env.example .env
 npm install
 npx prisma db push
-npx ts-node prisma/seed.ts
+ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD='use-a-unique-password-of-12-characters-or-more' npx ts-node prisma/bootstrap-admin.ts
 npm run start:dev
 ```
 *Backend API will run at `http://localhost:4000`, with Swagger documentation at `http://localhost:4000/docs`.*
@@ -132,7 +116,8 @@ npm run dev
 
 ## 📚 Documentation & Specifications
 
-- 📘 [Cloud Deployment & Operations Guide (Vercel + Render)](DEPLOYMENT.md) — Step-by-step Vercel + Render Blueprint deployment, environment variables, health probes, and recovery.
+- 📘 [AWS Production Deployment Guide (ECS Fargate / EC2 + RDS + EFS + ALB)](docs/ServiceOps_AWS_Production_Deployment_Guide.md) — Complete CloudFormation, ECR/ECS CI/CD, and EC2 production deployment manual.
+- 📘 [Cloud Deployment & Operations Guide](DEPLOYMENT.md) — AWS and Docker Compose deployment, environment variables, health probes, and recovery.
 - 🏢 [SaaS Multi-Tenant Architecture Transformation Guide](docs/ServiceOps_SaaS_Architecture_Transformation_Guide.md) — Blueprint for converting ServiceOps into a multi-tenant B2B SaaS platform.
 - 📄 [Software Requirements Specification (IEEE 830 SRS)](docs/ServiceOps_Software_Requirements_Specification_SRS.md) — Complete requirements specification with Requirements Traceability Matrix (124/124 tests passed).
 - 💼 [Project Proposal & Executive Blueprint](docs/ServiceOps_Project_Proposal.md) — Business case, technical roadmap, and cost-benefit analysis.

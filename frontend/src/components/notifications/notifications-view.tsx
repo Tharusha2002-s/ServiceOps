@@ -111,6 +111,7 @@ export function NotificationsView({
       <div className="filters" style={{ marginBottom: 14 }}>
         <button
           className={`filter-pill ${filter === 'ALL' ? 'active' : ''}`}
+          aria-pressed={filter === 'ALL'}
           type="button"
           onClick={() => setFilter('ALL')}
         >
@@ -118,6 +119,7 @@ export function NotificationsView({
         </button>
         <button
           className={`filter-pill ${filter === 'UNREAD' ? 'active' : ''}`}
+          aria-pressed={filter === 'UNREAD'}
           type="button"
           onClick={() => setFilter('UNREAD')}
         >

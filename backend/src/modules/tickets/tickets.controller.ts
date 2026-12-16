@@ -191,9 +191,10 @@ export class TicketsController {
       user,
     );
 
+    const safeAscii = attachment.fileName.replace(/["\\\r\n]/g, '_');
     res.set({
       'Content-Type': attachment.mimeType,
-      'Content-Disposition': `attachment; filename="${attachment.fileName}"`,
+      'Content-Disposition': `attachment; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(attachment.fileName)}`,
       'X-Content-Type-Options': 'nosniff',
     });
 

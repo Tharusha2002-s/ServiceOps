@@ -10,6 +10,7 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '@/database/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { MailService } from '../notifications/mail.service';
+import { SettingsService } from '../settings/settings.service';
 import { RegisterDto } from './dto/register.dto';
 import { ResetPasswordDto } from './dto/password-reset.dto';
 import * as argon2 from 'argon2';
@@ -17,11 +18,28 @@ import * as crypto from 'crypto';
 import { RoleName, UserStatus } from '@prisma/client';
 import { extractRolesAndPermissions } from '@/common/constants/rbac.constants';
 
+export function parseDurationToMs(raw: string | undefined, fallbackMs: number): number {
+  if (!raw) return fallbackMs;
+  const trimmed = raw.trim();
+  const match = /^(\d+)\s*(ms|s|m|h|d)?$/i.exec(trimmed);
+  if (!match) return fallbackMs;
+  const val = parseInt(match[1], 10);
+  const unit = (match[2] || 's').toLowerCase();
+  const multipliers: Record<string, number> = {
+    ms: 1,
+    s: 1000,
+    m: 60 * 1000,
+    h: 60 * 60 * 1000,
+    d: 24 * 60 * 60 * 1000,
+  };
+  return val * (multipliers[unit] || 1000);
+}
+
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
-  private readonly maxFailedAttempts = 5;
   private readonly lockoutDurationMinutes = 15;
+  private readonly maxResetCodeAttempts = 5;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -29,7 +47,14 @@ export class AuthService {
     private readonly configService: ConfigService,
     private readonly auditService: AuditService,
     private readonly mailService: MailService,
+    private readonly settingsService: SettingsService,
   ) {}
+
+  private getRefreshExpiresAt(): Date {
+    const raw = this.configService.get<string>('jwt.refreshExpiresIn') || '7d';
+    const ms = parseDurationToMs(raw, 7 * 24 * 60 * 60 * 1000);
+    return new Date(Date.now() + ms);
+  }
 
   /**
    * Hashes a raw refresh token using SHA-256 before database lookup / storage.
@@ -88,13 +113,14 @@ export class AuthService {
 
     // Verify Password with Argon2id
     const isPasswordValid = await argon2.verify(user.passwordHash, pass);
+    const { maxFailedLogins } = await this.settingsService.getSecurityPolicy();
 
     if (!isPasswordValid) {
       const attempts = user.failedLoginAttempts + 1;
       let lockoutDate: Date | null = null;
       let newStatus = user.status;
 
-      if (attempts >= this.maxFailedAttempts) {
+      if (attempts >= maxFailedLogins) {
         lockoutDate = new Date(Date.now() + this.lockoutDurationMinutes * 60 * 1000);
         newStatus = UserStatus.LOCKED;
       }
@@ -108,7 +134,7 @@ export class AuthService {
         },
       });
 
-      if (attempts >= this.maxFailedAttempts) {
+      if (attempts >= maxFailedLogins) {
         await this.auditService.record({
           actorId: user.id,
           actorEmail: user.email,
@@ -120,11 +146,13 @@ export class AuthService {
           afterState: { status: UserStatus.LOCKED, failedLoginAttempts: attempts },
         });
         throw new UnauthorizedException(
-          `Account locked for ${this.lockoutDurationMinutes} minutes due to ${this.maxFailedAttempts} failed login attempts.`,
+          `Account locked for ${this.lockoutDurationMinutes} minutes due to ${maxFailedLogins} failed login attempts.`,
         );
       }
 
-      throw new UnauthorizedException(`Invalid credentials. ${this.maxFailedAttempts - attempts} attempts remaining before temporary lockout.`);
+      throw new UnauthorizedException(
+        `Invalid credentials. ${maxFailedLogins - attempts} attempts remaining before temporary lockout.`,
+      );
     }
 
     // Reset failed attempts upon successful password verification
@@ -173,9 +201,7 @@ export class AuthService {
     const rawRefreshToken = crypto.randomBytes(32).toString('hex');
     const tokenHash = this.hashToken(rawRefreshToken);
     const family = crypto.randomUUID();
-
-    // 7 days expiration
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const expiresAt = this.getRefreshExpiresAt();
 
     await this.prisma.refreshToken.create({
       data: {
@@ -293,7 +319,7 @@ export class AuthService {
     // Generate new Rotated Refresh Token in same family
     const newRawRefreshToken = crypto.randomBytes(32).toString('hex');
     const newTokenHash = this.hashToken(newRawRefreshToken);
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const expiresAt = this.getRefreshExpiresAt();
 
     await this.prisma.refreshToken.create({
       data: {
@@ -341,6 +367,13 @@ export class AuthService {
    */
   async register(dto: RegisterDto) {
     const email = dto.email.toLowerCase().trim();
+    const { minPasswordLength } = await this.settingsService.getSecurityPolicy();
+    if (dto.password.length < minPasswordLength) {
+      throw new BadRequestException(
+        `Password must be at least ${minPasswordLength} characters long per security policy.`,
+      );
+    }
+
     const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) {
       throw new ConflictException(`An account with email '${email}' already exists`);
@@ -489,30 +522,85 @@ export class AuthService {
     }
   }
 
-  /**
-   * Validates whether a 6-digit verification code is valid, unexpired, and unconsumed.
-   */
-  async verifyResetCode(code: string, email?: string) {
-    const cleanCode = (code || '').trim();
+  private async resolveActiveResetRecord(rawCode: string, email?: string) {
+    const cleanCode = (rawCode || '').trim();
     if (!cleanCode) {
       throw new BadRequestException('Verification code is required');
     }
 
     const tokenHash = this.hashToken(cleanCode);
-    const record = await this.prisma.passwordResetToken.findUnique({
-      where: { tokenHash },
+    const now = new Date();
+    const normalizedEmail = email?.toLowerCase().trim();
+
+    if (normalizedEmail) {
+      const user = await this.prisma.user.findUnique({ where: { email: normalizedEmail } });
+      if (!user) {
+        throw new BadRequestException('Invalid or expired verification code');
+      }
+
+      const activeToken = await this.prisma.passwordResetToken.findFirst({
+        where: {
+          userId: user.id,
+          usedAt: null,
+          expiresAt: { gt: now },
+        },
+        orderBy: { createdAt: 'desc' },
+        include: { user: true },
+      });
+
+      if (!activeToken) {
+        throw new BadRequestException('Invalid or expired verification code');
+      }
+
+      if (activeToken.tokenHash !== tokenHash) {
+        const nextAttempts = activeToken.failedAttempts + 1;
+        await this.prisma.passwordResetToken.update({
+          where: { id: activeToken.id },
+          data: {
+            failedAttempts: nextAttempts,
+            ...(nextAttempts >= this.maxResetCodeAttempts ? { usedAt: now } : {}),
+          },
+        });
+        if (nextAttempts >= this.maxResetCodeAttempts) {
+          throw new BadRequestException(
+            'Too many incorrect verification attempts. Please request a new reset code.',
+          );
+        }
+        throw new BadRequestException('Invalid or expired verification code');
+      }
+
+      this.assertResettableStatus(activeToken.user.status);
+      return activeToken;
+    }
+
+    const matches = await this.prisma.passwordResetToken.findMany({
+      where: {
+        tokenHash,
+        usedAt: null,
+        expiresAt: { gt: now },
+      },
       include: { user: true },
+      take: 2,
     });
 
-    if (!record || record.usedAt !== null || record.expiresAt < new Date()) {
+    if (matches.length === 0) {
       throw new BadRequestException('Invalid or expired verification code');
     }
 
-    this.assertResettableStatus(record.user.status);
-
-    if (email && record.user.email.toLowerCase() !== email.toLowerCase().trim()) {
-      throw new BadRequestException('Verification code does not match this account');
+    if (matches.length > 1) {
+      throw new BadRequestException('Please provide your work email address to verify this code');
     }
+
+    const record = matches[0];
+    this.assertResettableStatus(record.user.status);
+    return record;
+  }
+
+  /**
+   * Validates whether a 6-digit verification code is valid, unexpired, and unconsumed.
+   */
+  async verifyResetCode(code: string, email?: string) {
+    const record = await this.resolveActiveResetRecord(code, email);
 
     return {
       valid: true,
@@ -524,17 +612,14 @@ export class AuthService {
    * Consumes single-use reset token, updates passwordHash with Argon2id, unlocks account & revokes active sessions.
    */
   async resetPassword(dto: ResetPasswordDto) {
-    const tokenHash = this.hashToken(dto.token.trim());
-    const record = await this.prisma.passwordResetToken.findUnique({
-      where: { tokenHash },
-      include: { user: true },
-    });
-
-    if (!record || record.usedAt !== null || record.expiresAt < new Date()) {
-      throw new BadRequestException('Invalid or expired password reset token');
+    const { minPasswordLength } = await this.settingsService.getSecurityPolicy();
+    if (dto.newPassword.length < minPasswordLength) {
+      throw new BadRequestException(
+        `New password must be at least ${minPasswordLength} characters long per security policy.`,
+      );
     }
 
-    this.assertResettableStatus(record.user.status);
+    const record = await this.resolveActiveResetRecord(dto.token, dto.email);
 
     const passwordHash = await argon2.hash(dto.newPassword, {
       type: argon2.argon2id,

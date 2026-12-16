@@ -1,6 +1,7 @@
 import {
   Injectable,
-  NotFoundException,
+  BadRequestException,
+  ConflictException,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '@/database/prisma.service';
@@ -36,6 +37,22 @@ export class SlaService {
    * Creates or updates an organizational SLA policy tier
    */
   async upsertPolicy(dto: CreateSlaPolicyDto, actor?: any) {
+    if (dto.resolutionTargetMinutes < dto.responseTargetMinutes) {
+      throw new BadRequestException(
+        'Resolution target minutes must be greater than or equal to response target minutes.',
+      );
+    }
+
+    const nameCollision = await this.prisma.slaPolicy.findFirst({
+      where: {
+        name: dto.name,
+        priority: { not: dto.priority },
+      },
+    });
+    if (nameCollision) {
+      throw new ConflictException(`Another SLA policy already uses the name '${dto.name}'.`);
+    }
+
     const before = await this.prisma.slaPolicy.findUnique({ where: { priority: dto.priority } });
     const policy = await this.prisma.slaPolicy.upsert({
       where: { priority: dto.priority },
@@ -150,15 +167,29 @@ export class SlaService {
    * Records staff first response on the SLA snapshot so SLA breach monitoring stays accurate.
    */
   async recordFirstResponse(ticketId: string, respondedAt: Date = new Date()) {
-    const snapshot = await this.prisma.ticketSlaSnapshot.findUnique({ where: { ticketId } });
+    const snapshot = await this.prisma.ticketSlaSnapshot.findUnique({
+      where: { ticketId },
+      include: { policy: { select: { warningThresholdPct: true } } },
+    });
     if (!snapshot || snapshot.firstResponseAt) return;
 
     const isResponseMet = respondedAt <= snapshot.responseDueAt;
+    let nextStatus = snapshot.status;
+    if (snapshot.status === SlaStatus.AT_RISK && isResponseMet) {
+      const total = snapshot.resolutionDueAt.getTime() - snapshot.createdAt.getTime();
+      const elapsed = respondedAt.getTime() - snapshot.createdAt.getTime();
+      const threshold = (snapshot.policy?.warningThresholdPct ?? 75) / 100;
+      if (respondedAt <= snapshot.resolutionDueAt && (total <= 0 || elapsed / total < threshold)) {
+        nextStatus = SlaStatus.ON_TRACK;
+      }
+    }
+
     await this.prisma.ticketSlaSnapshot.update({
       where: { ticketId },
       data: {
         firstResponseAt: respondedAt,
         isResponseMet,
+        status: nextStatus,
       },
     });
   }
@@ -172,6 +203,17 @@ export class SlaService {
 
     const now = new Date();
     let effectiveResolutionDue = snapshot.resolutionDueAt;
+
+    if (newStatus === TicketStatus.CANCELLED) {
+      await this.prisma.ticketSlaSnapshot.update({
+        where: { ticketId },
+        data: {
+          pausedAt: null,
+          status: SlaStatus.PAUSED,
+        },
+      });
+      return;
+    }
 
     // 1. Entering PENDING_CUSTOMER -> PAUSE SLA CLOCK
     if (newStatus === TicketStatus.PENDING_CUSTOMER && oldStatus !== TicketStatus.PENDING_CUSTOMER) {
@@ -225,13 +267,15 @@ export class SlaService {
     // 3. Ticket RESOLVED (including re-resolution after reopen) -> Check Resolution Compliance
     if (newStatus === TicketStatus.RESOLVED) {
       const isResolutionMet = now <= effectiveResolutionDue;
-      const isMetOverall = (snapshot.isResponseMet ?? true) && isResolutionMet;
+      const effectiveResponseMet = snapshot.isResponseMet ?? now <= snapshot.responseDueAt;
+      const isMetOverall = effectiveResponseMet && isResolutionMet;
 
       await this.prisma.ticketSlaSnapshot.update({
         where: { ticketId },
         data: {
           resolvedAt: now,
           isResolutionMet,
+          ...(snapshot.isResponseMet === null ? { isResponseMet: effectiveResponseMet } : {}),
           status: isMetOverall ? SlaStatus.MET : SlaStatus.BREACHED,
         },
       });
@@ -258,7 +302,11 @@ export class SlaService {
    * Evaluates real-time SLA status (ON_TRACK, AT_RISK, BREACHED)
    */
   evaluateCurrentSlaStatus(snapshot: any, ticket: any): SlaStatus {
-    if (ticket.status === TicketStatus.PENDING_CUSTOMER || snapshot.status === SlaStatus.PAUSED) {
+    if (
+      ticket.status === TicketStatus.PENDING_CUSTOMER ||
+      ticket.status === TicketStatus.CANCELLED ||
+      snapshot.status === SlaStatus.PAUSED
+    ) {
       return SlaStatus.PAUSED;
     }
 
@@ -274,12 +322,13 @@ export class SlaService {
     const created = snapshot.createdAt.getTime();
     const totalDuration = deadline - created;
     const elapsed = now - created;
+    const thresholdFraction = (snapshot.policy?.warningThresholdPct ?? 75) / 100;
 
-    if (now > deadline) {
+    if (now > deadline || (!snapshot.firstResponseAt && now > snapshot.responseDueAt.getTime())) {
       return SlaStatus.BREACHED;
     }
 
-    if (totalDuration > 0 && elapsed / totalDuration >= 0.75) {
+    if (totalDuration > 0 && elapsed / totalDuration >= thresholdFraction) {
       return SlaStatus.AT_RISK;
     }
 
@@ -291,7 +340,11 @@ export class SlaService {
    */
   async getComplianceMetrics() {
     const snapshots = await this.prisma.ticketSlaSnapshot.findMany({
+      where: {
+        ticket: { status: { not: TicketStatus.CANCELLED } },
+      },
       include: {
+        policy: { select: { warningThresholdPct: true } },
         ticket: { select: { ticketNumber: true, status: true, title: true, priority: true } },
       },
     });
@@ -355,18 +408,34 @@ export class SlaService {
    * Retrieves breached tickets for management escalation
    */
   async getBreachedTickets() {
+    const now = new Date();
     return this.prisma.ticket.findMany({
       where: {
+        status: { not: TicketStatus.CANCELLED },
         OR: [
           { slaSnapshot: { status: SlaStatus.BREACHED } },
           {
-            status: { notIn: [TicketStatus.RESOLVED, TicketStatus.CLOSED] },
-            resolutionDueAt: { lt: new Date() },
+            status: {
+              notIn: [
+                TicketStatus.RESOLVED,
+                TicketStatus.CLOSED,
+                TicketStatus.CANCELLED,
+                TicketStatus.PENDING_CUSTOMER,
+              ],
+            },
+            resolutionDueAt: { lt: now },
           },
           {
-            status: TicketStatus.NEW,
+            status: {
+              notIn: [
+                TicketStatus.RESOLVED,
+                TicketStatus.CLOSED,
+                TicketStatus.CANCELLED,
+                TicketStatus.PENDING_CUSTOMER,
+              ],
+            },
             firstResponseAt: null,
-            responseDueAt: { lt: new Date() },
+            responseDueAt: { lt: now },
           },
         ],
       },

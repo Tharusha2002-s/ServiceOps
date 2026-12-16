@@ -185,10 +185,12 @@ export function IncidentsView({
     }
   };
 
-  const staffCommanders = usersList.filter((u) =>
-    u.userRoles?.some((ur: any) =>
-      ['IT_MANAGER', 'IT_SUPPORT_AGENT', 'SYSTEM_ADMINISTRATOR'].includes(ur.role?.name),
-    ),
+  const staffCommanders = usersList.filter(
+    (u) =>
+      u.status === 'ACTIVE' &&
+      u.userRoles?.some((ur: any) =>
+        ['IT_MANAGER', 'IT_SUPPORT_AGENT', 'SYSTEM_ADMINISTRATOR'].includes(ur.role?.name),
+      ),
   );
 
   // ======================================================

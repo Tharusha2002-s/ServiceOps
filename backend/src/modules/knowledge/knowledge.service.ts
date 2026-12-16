@@ -92,6 +92,12 @@ export class KnowledgeService {
   }
 
   async create(dto: CreateKnowledgeDto, actor: any) {
+    if (dto.categoryId) {
+      const cat = await this.prisma.category.findUnique({ where: { id: dto.categoryId } });
+      if (!cat) {
+        throw new NotFoundException(`Category '${dto.categoryId}' not found`);
+      }
+    }
     const status = dto.status || KnowledgeStatus.DRAFT;
     const article = await this.prisma.knowledgeArticle.create({
       data: {
@@ -130,6 +136,12 @@ export class KnowledgeService {
     const existing = await this.prisma.knowledgeArticle.findUnique({ where: { id } });
     if (!existing) {
       throw new NotFoundException(`Knowledge article '${id}' not found`);
+    }
+    if (dto.categoryId) {
+      const cat = await this.prisma.category.findUnique({ where: { id: dto.categoryId } });
+      if (!cat) {
+        throw new NotFoundException(`Category '${dto.categoryId}' not found`);
+      }
     }
 
     const updated = await this.prisma.knowledgeArticle.update({

@@ -9,10 +9,36 @@ import { ConfigService } from '@nestjs/config';
 
 async function bootstrap() {
   const logger = new Logger('ServiceOpsBootstrap');
+  if (process.env.NODE_ENV === 'production') {
+    const required = [
+      'DATABASE_URL',
+      'JWT_ACCESS_SECRET',
+      'JWT_REFRESH_SECRET',
+      'COOKIE_SECRET',
+      'ADMIN_EMAIL',
+      'ADMIN_PASSWORD',
+      'CORS_ORIGIN',
+    ];
+    const missing = required.filter((name) => !process.env[name]?.trim());
+    if (missing.length > 0) {
+      logger.error(`Missing required production environment variables: ${missing.join(', ')}`);
+      process.exit(1);
+    }
+    if (process.env.JWT_ACCESS_SECRET!.length < 32 || process.env.JWT_REFRESH_SECRET!.length < 32 || process.env.COOKIE_SECRET!.length < 32) {
+      logger.error('JWT_ACCESS_SECRET, JWT_REFRESH_SECRET, and COOKIE_SECRET must each be at least 32 characters.');
+      process.exit(1);
+    }
+    if (process.env.CORS_ORIGIN!.split(',').some((origin) => origin.trim() === '*')) {
+      logger.error('CORS_ORIGIN must list the trusted frontend origin(s) in production; wildcard CORS is disabled.');
+      process.exit(1);
+    }
+  }
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
   // Trust reverse proxy headers (Nginx / AWS ALB) for req.ip & X-Forwarded-Proto
   app.set('trust proxy', 1);
+  // Enable graceful shutdown hooks for ECS/Docker SIGTERM draining
+  app.enableShutdownHooks();
 
   const configService = app.get(ConfigService);
   const port = configService.get<number>('port') || 4000;

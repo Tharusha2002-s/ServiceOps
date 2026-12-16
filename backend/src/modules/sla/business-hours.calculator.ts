@@ -28,15 +28,18 @@ export class BusinessHoursCalculator {
       return new Date(startDate.getTime() + minutesToAdd * 60 * 1000);
     }
 
+    const safeStartHour = Number.isFinite(startHour) && startHour >= 0 && startHour < 23 ? startHour : this.defaultStartHour;
+    const safeEndHour = Number.isFinite(endHour) && endHour > safeStartHour && endHour <= 24 ? endHour : this.defaultEndHour;
+
     let current = new Date(startDate);
     let remainingMinutes = minutesToAdd;
 
     // Fast-forward if start date is outside business hours or on a weekend
-    current = this.adjustToNextWorkingHour(current, startHour, endHour);
+    current = this.adjustToNextWorkingHour(current, safeStartHour, safeEndHour);
 
     while (remainingMinutes > 0) {
       const dayEnd = new Date(current);
-      dayEnd.setHours(endHour, 0, 0, 0);
+      dayEnd.setHours(safeEndHour, 0, 0, 0);
 
       const availableMinutesToday = Math.max(
         0,
@@ -50,8 +53,8 @@ export class BusinessHoursCalculator {
         remainingMinutes -= availableMinutesToday;
         // Advance to start of next working day
         current.setDate(current.getDate() + 1);
-        current.setHours(startHour, 0, 0, 0);
-        current = this.adjustToNextWorkingHour(current, startHour, endHour);
+        current.setHours(safeStartHour, 0, 0, 0);
+        current = this.adjustToNextWorkingHour(current, safeStartHour, safeEndHour);
       }
     }
 

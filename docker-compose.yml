@@ -6,7 +6,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres123}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-serviceops_db}
     ports:
       - "5432:5432"
@@ -52,18 +52,20 @@ services:
     environment:
       NODE_ENV: production
       PORT: ${PORT:-4000}
-      CORS_ORIGIN: ${CORS_ORIGIN:-*}
+      CORS_ORIGIN: ${CORS_ORIGIN:?Set CORS_ORIGIN in .env}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost}
-      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres123}@postgres:5432/${POSTGRES_DB:-serviceops_db}?schema=public
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-serviceops_db}?schema=public
       REDIS_HOST: ${REDIS_HOST:-redis}
       REDIS_PORT: ${REDIS_PORT:-6379}
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       REDIS_ENABLED: ${REDIS_ENABLED:-true}
-      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-prod_access_secret_serviceops_32_chars_min}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in .env}
       JWT_ACCESS_EXPIRES_IN: ${JWT_ACCESS_EXPIRES_IN:-15m}
-      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-prod_refresh_secret_serviceops_32_chars_min}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in .env}
       JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-7d}
-      COOKIE_SECRET: ${COOKIE_SECRET:-prod_cookie_secret_serviceops_2026}
+      COOKIE_SECRET: ${COOKIE_SECRET:?Set COOKIE_SECRET in .env}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?Set ADMIN_EMAIL in .env before starting the backend}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env before starting the backend}
       COOKIE_SECURE: ${COOKIE_SECURE:-}
       BREVO_API_KEY: ${BREVO_API_KEY:-}
       BREVO_SMTP_KEY: ${BREVO_SMTP_KEY:-}
@@ -81,7 +83,7 @@ services:
     volumes:
       - uploads_data:/app/uploads
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:4000/api/v1/health/liveness || exit 1"]
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:4000/api/v1/health/liveness || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -96,6 +98,8 @@ services:
       dockerfile: Dockerfile
       args:
         BACKEND_INTERNAL_URL: http://backend:4000
+        NEXT_PUBLIC_API_URL: /api/v1
+        NEXT_PUBLIC_WS_URL: ""
     container_name: serviceops-frontend
     restart: unless-stopped
     depends_on:
@@ -104,6 +108,7 @@ services:
       NODE_ENV: production
       PORT: 3000
       NEXT_PUBLIC_API_URL: /api/v1
+      NEXT_PUBLIC_WS_URL: ""
       BACKEND_INTERNAL_URL: http://backend:4000
     ports:
       - "3000:3000"

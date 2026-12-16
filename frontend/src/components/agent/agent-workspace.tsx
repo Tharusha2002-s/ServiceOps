@@ -28,9 +28,12 @@ export function AgentWorkspace({
   const [claiming, setClaiming] = useState(false);
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
 
-  // Filter tickets assigned to current agent
+  // Filter tickets assigned to current agent (all vs active)
   const myTickets = tickets.filter(
     (t) => t.assigneeId === user?.id || t.assignee?.id === user?.id,
+  );
+  const myActiveTickets = myTickets.filter(
+    (t) => t.status !== 'RESOLVED' && t.status !== 'CLOSED' && t.status !== 'CANCELLED',
   );
 
   // Unassigned active tickets waiting for pickup
@@ -98,6 +101,8 @@ export function AgentWorkspace({
 
   const getStatusPill = (status: string) => {
     switch (status) {
+      case 'ASSIGNED':
+        return <span className="pill progress">Assigned</span>;
       case 'IN_PROGRESS':
         return <span className="pill progress">In progress</span>;
       case 'PENDING_CUSTOMER':
@@ -106,6 +111,8 @@ export function AgentWorkspace({
         return <span className="pill resolved">Resolved</span>;
       case 'CLOSED':
         return <span className="pill closed">Closed</span>;
+      case 'CANCELLED':
+        return <span className="pill closed">Cancelled</span>;
       case 'NEW':
       default:
         return <span className="pill open">New</span>;
@@ -113,10 +120,21 @@ export function AgentWorkspace({
   };
 
   const getSlaPill = (t: any) => {
+    if (t.status === 'CANCELLED') {
+      return <span className="pill closed">Cancelled</span>;
+    }
     if (t.status === 'RESOLVED' || t.status === 'CLOSED') {
-      return (
+      const isMet =
+        t?.slaSnapshot?.status !== 'BREACHED' &&
+        (t?.slaSnapshot?.isResolutionMet ?? true) &&
+        (t?.slaSnapshot?.isResponseMet ?? true);
+      return isMet ? (
         <span className="pill ok" style={{ display: 'inline-flex', alignItems: 'center' }}>
           <CheckCircle2 className="w-3.5 h-3.5 mr-1 text-emerald-600" /> Met
+        </span>
+      ) : (
+        <span className="pill breach" style={{ display: 'inline-flex', alignItems: 'center' }}>
+          <AlertTriangle className="w-3.5 h-3.5 mr-1 text-rose-600" /> Breached
         </span>
       );
     }
@@ -146,7 +164,14 @@ export function AgentWorkspace({
   // Filtered tickets for Table view
   const displayTickets = tickets.filter((t) => {
     if (filterStatus === 'ASSIGNED_TO_ME') return t.assigneeId === user?.id;
-    if (filterStatus === 'UNASSIGNED') return !t.assigneeId;
+    if (filterStatus === 'UNASSIGNED') {
+      return (
+        !t.assigneeId &&
+        t.status !== 'RESOLVED' &&
+        t.status !== 'CLOSED' &&
+        t.status !== 'CANCELLED'
+      );
+    }
     if (filterStatus === 'BREACHED') return getTicketUrgencyCategory(t) === 'breached';
     if (filterStatus === 'IN_PROGRESS') return t.status === 'IN_PROGRESS';
     return true;
@@ -249,7 +274,7 @@ export function AgentWorkspace({
       <div className="head-row" style={{ marginBottom: 16 }}>
         <div>
           <div className="kicker">Support Desk Queue · Agent {user?.firstName} {user?.lastName}</div>
-          <h1 className="page-title">{myTickets.length} tickets on your desk.</h1>
+          <h1 className="page-title">{myActiveTickets.length} active tickets on your desk.</h1>
           <p className="page-sub">
             {breachedTickets.length > 0
               ? `${breachedTickets.length} response target is breached. `
@@ -293,7 +318,7 @@ export function AgentWorkspace({
       <div className="stats">
         <div className="stat">
           <span>Assigned to you</span>
-          <strong>{myTickets.length}</strong>
+          <strong>{myActiveTickets.length}</strong>
           <em>Active backlog</em>
         </div>
         <div className={`stat ${breachedTickets.length > 0 ? 'warn' : ''}`}>

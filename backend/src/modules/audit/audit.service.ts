@@ -97,52 +97,64 @@ export class AuditService {
    * Append-only audit entry writer with scrubbed secrets & serialized SHA-256 chain checksum.
    */
   async record(params: RecordAuditParams) {
-    const task = async () => {
-      try {
-        const latest = await this.prisma.auditLog.findFirst({
-          orderBy: { createdAt: 'desc' },
-          select: { checksum: true, createdAt: true },
-        });
+    const writeWithClient = async (db: Pick<PrismaService, 'auditLog'>) => {
+      const latest = await db.auditLog.findFirst({
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: { checksum: true, createdAt: true },
+      });
 
-        const prevChecksum = latest?.checksum || 'GENESIS';
-        const now = new Date();
-        const createdAt =
-          latest?.createdAt && now.getTime() <= latest.createdAt.getTime()
-            ? new Date(latest.createdAt.getTime() + 1)
-            : now;
-        const beforeState = this.sanitizePayload(params.beforeState);
-        const afterState = this.sanitizePayload(params.afterState);
-        const metadata = this.sanitizePayload(params.metadata);
-        const actorEmail = params.actorEmail || 'system@serviceops.local';
-        const actorName = params.actorName || 'System';
+      const prevChecksum = latest?.checksum || 'GENESIS';
+      const now = new Date();
+      const createdAt =
+        latest?.createdAt && now.getTime() <= latest.createdAt.getTime()
+          ? new Date(latest.createdAt.getTime() + 1)
+          : now;
+      const beforeState = this.sanitizePayload(params.beforeState);
+      const afterState = this.sanitizePayload(params.afterState);
+      const metadata = this.sanitizePayload(params.metadata);
+      const actorEmail = params.actorEmail || 'system@serviceops.local';
+      const actorName = params.actorName || 'System';
 
-        const checksum = this.computeChecksum(prevChecksum, {
+      const checksum = this.computeChecksum(prevChecksum, {
+        actorEmail,
+        action: params.action,
+        module: params.module,
+        resourceType: params.resourceType,
+        resourceId: params.resourceId ?? null,
+        beforeState: beforeState ?? null,
+        afterState: afterState ?? null,
+      });
+
+      return db.auditLog.create({
+        data: {
+          actorId: params.actorId || null,
           actorEmail,
+          actorName,
           action: params.action,
           module: params.module,
           resourceType: params.resourceType,
-          resourceId: params.resourceId ?? null,
-          beforeState: beforeState ?? null,
-          afterState: afterState ?? null,
-        });
+          resourceId: params.resourceId || null,
+          ipAddress: params.ipAddress || null,
+          beforeState: beforeState as any,
+          afterState: afterState as any,
+          metadata: metadata as any,
+          checksum,
+          createdAt,
+        },
+      });
+    };
 
-        return await this.prisma.auditLog.create({
-          data: {
-            actorId: params.actorId || null,
-            actorEmail,
-            actorName,
-            action: params.action,
-            module: params.module,
-            resourceType: params.resourceType,
-            resourceId: params.resourceId || null,
-            ipAddress: params.ipAddress || null,
-            beforeState: beforeState as any,
-            afterState: afterState as any,
-            metadata: metadata as any,
-            checksum,
-            createdAt,
-          },
-        });
+    const task = async () => {
+      try {
+        if (typeof (this.prisma as any).$transaction === 'function') {
+          return await this.prisma.$transaction(async (tx) => {
+            if (typeof (tx as any).$executeRawUnsafe === 'function') {
+              await tx.$executeRawUnsafe('SELECT pg_advisory_xact_lock(948271)');
+            }
+            return writeWithClient(tx);
+          });
+        }
+        return await writeWithClient(this.prisma);
       } catch (error: any) {
         this.logger.warn(`Failed to write audit log (${params.action}): ${error?.message}`);
         return null;
@@ -203,35 +215,50 @@ export class AuditService {
     };
   }
 
-  async verifyChain(limit = 200) {
-    const logs = await this.prisma.auditLog.findMany({
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      take: limit,
-    });
-
+  async verifyChain(limit?: number) {
+    const batchSize = limit && limit > 0 ? Math.min(limit, 500) : 500;
+    let skip = 0;
     let prev = 'GENESIS';
     let verified = 0;
 
-    for (const row of logs) {
-      const expected = this.computeChecksum(prev, {
-        actorEmail: row.actorEmail,
-        action: row.action,
-        module: row.module,
-        resourceType: row.resourceType,
-        resourceId: row.resourceId ?? null,
-        beforeState: row.beforeState ?? null,
-        afterState: row.afterState ?? null,
+    while (true) {
+      const remaining = limit && limit > 0 ? limit - verified : batchSize;
+      if (remaining <= 0) break;
+
+      const batch = await this.prisma.auditLog.findMany({
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        skip,
+        take: Math.min(batchSize, remaining),
       });
 
-      if (expected !== row.checksum) {
-        return {
-          intact: false,
-          checked: verified + 1,
-          brokenId: row.id,
-        };
+      if (batch.length === 0) break;
+
+      for (const row of batch) {
+        const expected = this.computeChecksum(prev, {
+          actorEmail: row.actorEmail,
+          action: row.action,
+          module: row.module,
+          resourceType: row.resourceType,
+          resourceId: row.resourceId ?? null,
+          beforeState: row.beforeState ?? null,
+          afterState: row.afterState ?? null,
+        });
+
+        if (expected !== row.checksum) {
+          return {
+            intact: false,
+            checked: verified + 1,
+            brokenId: row.id,
+          };
+        }
+        prev = row.checksum;
+        verified++;
       }
-      prev = row.checksum;
-      verified++;
+
+      if (batch.length < Math.min(batchSize, remaining)) {
+        break;
+      }
+      skip += batch.length;
     }
 
     return {

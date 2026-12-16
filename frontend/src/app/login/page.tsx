@@ -113,7 +113,7 @@ function LoginFormContent() {
         department: regDepartment || undefined,
       });
       setEmail(regEmail);
-      setPassword(regPassword);
+      setPassword('');
       setMode('login');
       setSuccessMsg(
         `Registration received! Your employee account requires approval from a System Administrator before signing in.`,
@@ -192,6 +192,7 @@ function LoginFormContent() {
     try {
       const res = await api.post('/auth/reset-password', {
         token: resetToken,
+        email: resetEmail.trim() || undefined,
         newPassword,
       });
       setSuccessMsg(res.data?.message || 'Password updated successfully! Please sign in with your new password.');
@@ -563,6 +564,17 @@ function LoginFormContent() {
 
               {resetStep === 'otp' && (
                 <form onSubmit={handleVerifyOtp}>
+                  <div className="field">
+                    <label htmlFor="otp-email">Work email</label>
+                    <input
+                      id="otp-email"
+                      type="email"
+                      required
+                      value={resetEmail}
+                      onChange={(e) => setResetEmail(e.target.value)}
+                      placeholder="name@serviceops.local"
+                    />
+                  </div>
                   <div className="field">
                     <label htmlFor="reset-token">Enter 6-Digit Code</label>
                     <input

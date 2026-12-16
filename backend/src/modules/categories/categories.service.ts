@@ -69,6 +69,15 @@ export class CategoriesService {
       throw new NotFoundException(`Category '${id}' not found`);
     }
 
+    if (dto.name !== undefined && dto.name.trim() !== existing.name) {
+      const collision = await this.prisma.category.findFirst({
+        where: { name: dto.name.trim(), id: { not: id } },
+      });
+      if (collision) {
+        throw new ConflictException(`Category '${dto.name.trim()}' already exists.`);
+      }
+    }
+
     const updated = await this.prisma.category.update({
       where: { id },
       data: {

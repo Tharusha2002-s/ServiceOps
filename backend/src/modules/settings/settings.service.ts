@@ -54,9 +54,10 @@ export class SettingsService {
 
   async getAll(): Promise<PlatformSettingsState> {
     const rows = await this.prisma.platformSetting.findMany();
-    const state: any = { ...DEFAULT_SETTINGS };
+    const state: Record<string, any> = { ...DEFAULT_SETTINGS };
 
     for (const row of rows) {
+      if (!(row.key in DEFAULT_SETTINGS)) continue;
       if (row.key === 'minPasswordLength' || row.key === 'maxFailedLogins') {
         state[row.key] = parseInt(row.value, 10) || (DEFAULT_SETTINGS as any)[row.key];
       } else {
@@ -64,7 +65,27 @@ export class SettingsService {
       }
     }
 
-    return state;
+    return state as PlatformSettingsState;
+  }
+
+  async getSecurityPolicy(): Promise<{ minPasswordLength: number; maxFailedLogins: number }> {
+    const rows = await this.prisma.platformSetting.findMany({
+      where: { key: { in: ['minPasswordLength', 'maxFailedLogins'] } },
+    });
+    let minPasswordLength = DEFAULT_SETTINGS.minPasswordLength;
+    let maxFailedLogins = DEFAULT_SETTINGS.maxFailedLogins;
+
+    for (const row of rows) {
+      const parsed = parseInt(row.value, 10);
+      if (row.key === 'minPasswordLength' && Number.isFinite(parsed) && parsed >= 8) {
+        minPasswordLength = parsed;
+      }
+      if (row.key === 'maxFailedLogins' && Number.isFinite(parsed) && parsed >= 3) {
+        maxFailedLogins = parsed;
+      }
+    }
+
+    return { minPasswordLength, maxFailedLogins };
   }
 
   async update(dto: UpdateSettingsDto, actor: any): Promise<PlatformSettingsState> {

@@ -47,6 +47,11 @@ jobs:
         working-directory: backend
         run: npm ci
 
+      - name: Create ephemeral CI administrator credentials
+        run: |
+          echo "ADMIN_EMAIL=ci-admin@serviceops.local" >> "$GITHUB_ENV"
+          echo "ADMIN_PASSWORD=$(openssl rand -hex 24)" >> "$GITHUB_ENV"
+
       - name: Sync schema & seed PostgreSQL
         working-directory: backend
         run: |
@@ -94,9 +99,14 @@ jobs:
         working-directory: frontend
         run: npx tsc --noEmit
 
+      - name: ESLint check
+        working-directory: frontend
+        run: npm run lint
+
       - name: Production Next.js build
         working-directory: frontend
         env:
-          NEXT_PUBLIC_API_URL: http://localhost:4000/api/v1
+          NEXT_PUBLIC_API_URL: /api/v1
+          NEXT_PUBLIC_WS_URL: ""
         run: npm run build
 
